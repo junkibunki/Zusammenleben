@@ -6,9 +6,16 @@ Lesen, bevor du am Service Worker, an `push.svelte.js` oder an `pb/pb_hooks/` ar
 
 * SvelteKit registriert `src/service-worker.js` im Production-Build automatisch — keine
   eigene Registrierung ins `app.html` schreiben.
-* Der `fetch`-Handler muss existieren (sonst kein Install-Prompt in Chrome), darf aber
-  trivial durchreichen. Kein Caching gewollt. `push` und `notificationclick` stehen in
-  derselben Datei.
+* Der `fetch`-Handler muss existieren (sonst kein Install-Prompt in Chrome). Er hält die
+  App-Hülle vor (`build` + `files` + `/`, Cache pro `version`), damit der Zettel offline
+  startet; `/api/` und `/_/` gehen immer ans Netz. Achtung beim Ausnehmen: `/_app/` ist
+  SvelteKits Build-Ordner, also auf `/_/` prüfen, nicht auf `/_`. Die *Daten* für offline
+  liegen im localStorage (`lib/offline.svelte.js`). `push` und `notificationclick`
+  stehen in derselben Datei.
+* **Das SDK baut einen Realtime-Kanal nicht wieder auf, dessen erster Verbindungsversuch
+  scheitert** (App offline gestartet): `subscribe()` lehnt ab und bleibt getrennt. Erst
+  ein bestehender Kanal versucht es endlos neu. Deshalb lesen die Sync-Effekte
+  `network.reconnects` und starten beim `online`-Event komplett neu.
 * **Im Dev-Modus registriert SvelteKit den Worker nicht**, und
   `navigator.serviceWorker.ready` wartet dann *für immer*, statt zu scheitern.
   `push.svelte.js` registriert ihn deshalb unter `dev` selbst

@@ -1,4 +1,11 @@
 import { pb } from './pocketbase.svelte.js';
+import {
+	readCache,
+	writeCache,
+	isNetworkError,
+	reportNetworkOk,
+	reportNetworkTrouble
+} from './offline.svelte.js';
 
 // Haushalte des angemeldeten Nutzers (Migration 1789304400). Welche es gibt und
 // wer wo Mitglied ist, pflegt der Superuser im Admin-UI -- einen Gast
@@ -56,6 +63,8 @@ export function genitive(name) {
 // Pro Account gemerkt: auf einem geteilten Geraet soll der naechste nicht im
 // Haushalt des vorigen landen.
 const storageKey = (userId) => `einkauf.household.${userId}`;
+// Die Liste selbst als Offline-Stand (offline.svelte.js), ebenfalls pro Account.
+const cacheKey = (userId) => `households.${userId}`;
 
 function remembered(userId) {
 	try {
@@ -88,8 +97,33 @@ export function syncHouseholds(userId) {
 	// Kein $state: nur Steuerung, siehe CLAUDE.md zu $effect-Schleifen.
 	let expiryTimer = null;
 	currentUser = userId;
-	households.loading = true;
 	households.error = null;
+
+	// Offline-Stand: ohne Haushalt zeigte der Zettel offline gar nichts. Nur
+	// `remembered()`, nicht `households.activeId` lesen -- das hier laeuft in
+	// einem $effect, der sonst an der eigenen Auswahl hinge.
+	const cached = readCache(cacheKey(userId));
+	const cachedList = Array.isArray(cached) ? cached.filter(isActiveMembership) : [];
+	if (cachedList.length) {
+		const wanted = remembered(userId);
+		households.list = cachedList;
+		households.activeId = cachedList.some((h) => h.id === wanted) ? wanted : cachedList[0].id;
+		households.loading = false;
+	} else {
+		households.loading = true;
+	}
+
+	// Abgelaufenes Token, offline weiter nutzbar (pocketbase.svelte.js): nur der
+	// Offline-Stand -- als Gast lieferte der Server eine leere Liste.
+	if (!pb.authStore.isValid) {
+		households.loading = false;
+		if (!cachedList.length) households.error = 'Die Haushalte konnten nicht geladen werden.';
+		return () => {
+			households.list = [];
+			households.activeId = '';
+			households.loading = true;
+		};
+	}
 
 	const load = () =>
 		pb
@@ -111,7 +145,9 @@ export function syncHouseholds(userId) {
 							(a.role === 'haupt' ? 0 : 1) - (b.role === 'haupt' ? 0 : 1) ||
 							a.name.localeCompare(b.name, 'de')
 					);
+				reportNetworkOk();
 				households.list = list;
+				writeCache(cacheKey(userId), list);
 
 				const wanted = households.activeId || remembered(userId);
 				households.activeId = list.some((h) => h.id === wanted) ? wanted : (list[0]?.id ?? '');
@@ -131,9 +167,13 @@ export function syncHouseholds(userId) {
 					expiryTimer = setTimeout(load, Math.max(next, 0) + 1000);
 				}
 			})
-			.catch(() => {
+			.catch((err) => {
 				if (cancelled) return;
-				households.error = 'Die Haushalte konnten nicht geladen werden.';
+				if (isNetworkError(err)) reportNetworkTrouble();
+				// Offline mit gespeichertem Stand: der steht schon da.
+				if (!(isNetworkError(err) && households.list.length)) {
+					households.error = 'Die Haushalte konnten nicht geladen werden.';
+				}
 				households.loading = false;
 			});
 
@@ -142,18 +182,24 @@ export function syncHouseholds(userId) {
 	// Nur die eigenen Zeilen -- die ListRule liefert auch die der Mitbewohner.
 	// Bei jeder Aenderung neu laden statt zu flicken: der Name des Haushalts
 	// kommt aus dem expand, und die Sortierung haengt an der Rolle.
-	pb.collection('memberships').subscribe('*', () => load(), {
-		filter: pb.filter('user = {:u}', { u: userId })
-	});
+	// Offline scheitert der Verbindungsaufbau; neu angemeldet wird ueber
+	// `network.reconnects` (+layout.svelte).
+	pb.collection('memberships')
+		.subscribe('*', () => load(), {
+			filter: pb.filter('user = {:u}', { u: userId })
+		})
+		.catch(reportNetworkTrouble);
 	// Und die Haushalte selbst: benennt der Superuser einen (oder sein Auto) um,
 	// soll das ohne Neuladen dastehen. Die ListRule liefert nur die eigenen.
-	pb.collection('households').subscribe('*', () => load());
+	pb.collection('households')
+		.subscribe('*', () => load())
+		.catch(reportNetworkTrouble);
 
 	return () => {
 		cancelled = true;
 		clearTimeout(expiryTimer);
-		pb.collection('memberships').unsubscribe('*');
-		pb.collection('households').unsubscribe('*');
+		pb.collection('memberships').unsubscribe('*').catch(() => {});
+		pb.collection('households').unsubscribe('*').catch(() => {});
 		households.list = [];
 		households.activeId = '';
 		households.loading = true;

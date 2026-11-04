@@ -1,19 +1,101 @@
 import PocketBase from 'pocketbase';
+import { clearOfflineData } from './offline.svelte.js';
 
 // Relative Basis-URL: in Produktion serviert derselbe PocketBase-Prozess
 // API und Frontend; im Dev-Modus proxied Vite /api auf 127.0.0.1:8090.
 export const pb = new PocketBase('/');
 
+// Solange der Server nicht erreichbar ist, zaehlt auch ein abgelaufenes Token als
+// angemeldet: einloggen geht dann ohnehin nicht, und der gespeicherte Zettel soll
+// trotzdem zu sehen sein. Geladen und gesendet wird damit nichts (die Sync-
+// Funktionen pruefen `isValid`). Ist der Server erreichbar, gilt wieder das
+// Ablaufdatum -- der Guard schickt zum Login; offline gesetzte Haken bleiben
+// bis dahin liegen. `navigator.onLine` allein reicht nicht: bei einem Balken
+// Empfang oder WLAN ohne Internet meldet es true. Darum fragt probeServer().
+// null = noch unbekannt, dann zaehlt das Token vorerst.
+let serverReachable = null;
+
+function sessionUsable() {
+	if (pb.authStore.isValid) return true;
+	if (!pb.authStore.token || !pb.authStore.record) return false;
+	const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+	return offline || serverReachable !== true;
+}
+
+let probeTimer = null;
+
+/** Nur bei abgelaufenem Token: ist der Server erreichbar? Bis dahin alle 30 s. */
+async function probeServer() {
+	clearTimeout(probeTimer);
+	if (pb.authStore.isValid || !pb.authStore.record) return;
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), 5000);
+	try {
+		const res = await fetch('/api/health', { cache: 'no-store', signal: controller.signal });
+		serverReachable = res.ok;
+	} catch {
+		serverReachable = false;
+	} finally {
+		clearTimeout(timeout);
+	}
+	auth.valid = sessionUsable();
+	if (!serverReachable) probeTimer = setTimeout(probeServer, 30000);
+}
+
 // Reaktive Spiegelung des authStore (das Token liegt via SDK im localStorage).
 export const auth = $state({
 	user: pb.authStore.record ?? null,
-	valid: pb.authStore.isValid
+	valid: sessionUsable()
 });
 
 pb.authStore.onChange(() => {
 	auth.user = pb.authStore.record ?? null;
-	auth.valid = pb.authStore.isValid;
+	auth.valid = sessionUsable();
 });
+
+/**
+ * Token verlaengern, solange es noch gilt -- sonst laeuft es nach der in
+ * PocketBase eingestellten Dauer ab, auch bei taeglicher Nutzung. Ein 401 heisst:
+ * das Token taugt nicht mehr (Passwort geaendert, Account geloescht).
+ */
+// Hoechstens einmal pro Stunde -- eine PWA bleibt oft tagelang im Hintergrund
+// offen und kommt nur per `visibilitychange` wieder nach vorn.
+const REFRESH_EVERY_MS = 60 * 60 * 1000;
+let lastRefresh = 0;
+
+function refreshSession() {
+	if (!navigator.onLine) return;
+	if (!pb.authStore.isValid) {
+		probeServer();
+		return;
+	}
+	if (Date.now() - lastRefresh < REFRESH_EVERY_MS) return;
+	lastRefresh = Date.now();
+	pb.collection('users')
+		.authRefresh({ requestKey: 'auth-refresh' })
+		.catch((err) => {
+			if (err?.status === 401) pb.authStore.clear();
+			// Sonst (Netz) beim naechsten Anlass nochmal.
+			else lastRefresh = 0;
+		});
+}
+
+if (typeof window !== 'undefined') {
+	refreshSession();
+	window.addEventListener('online', () => {
+		auth.valid = sessionUsable();
+		refreshSession();
+	});
+	window.addEventListener('offline', () => {
+		auth.valid = sessionUsable();
+	});
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState !== 'visible') return;
+		// Laeuft das Token ab, waehrend die App offen ist, bemerkt das sonst niemand.
+		auth.valid = sessionUsable();
+		refreshSession();
+	});
+}
 
 // Bewusst abgemeldet? Dann fuehrt der Login nicht auf die letzte Seite zurueck
 // (+layout.svelte, `next`) -- sonst landete die naechste Person am selben
@@ -36,6 +118,8 @@ export async function logout() {
 	} catch {
 		// Abmelden darf daran nicht scheitern.
 	}
+	// Offline-Stand und noch nicht gesendete Haken gehoeren diesem Account.
+	clearOfflineData();
 	session.loggedOut = true;
 	pb.authStore.clear();
 }

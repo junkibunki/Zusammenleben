@@ -5,6 +5,7 @@
 	import { auth, session } from '$lib/pocketbase.svelte.js';
 	import { households, syncHouseholds } from '$lib/households.svelte.js';
 	import { syncCategories } from '$lib/categories.svelte.js';
+	import { network } from '$lib/offline.svelte.js';
 	import Nav from '$lib/Nav.svelte';
 	import QuickNav from '$lib/QuickNav.svelte';
 	import Dragon from '$lib/Dragon.svelte';
@@ -68,7 +69,9 @@
 		if (auth.valid && onLogin) goto(nextPath(page.url.searchParams.get('next')), { replaceState: true });
 	});
 
+	// `network.reconnects`: wieder online -> neu laden und Realtime neu anmelden.
 	$effect(() => {
+		network.reconnects;
 		if (!userId) return;
 		return syncHouseholds(userId);
 	});
@@ -76,6 +79,7 @@
 	// Kategorien des aktiven Haushalts: der Zettel und die Einstellungen lesen
 	// beide daraus, deshalb eine Subscription hier statt je Seite.
 	$effect(() => {
+		network.reconnects;
 		const household = households.activeId;
 		if (!userId || !household) return;
 		return syncCategories(household);

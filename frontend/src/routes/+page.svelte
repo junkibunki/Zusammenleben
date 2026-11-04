@@ -23,6 +23,7 @@
 		formatWhen
 	} from '$lib/items.svelte.js';
 	import { categories, orderedCategories, NO_CATEGORY } from '$lib/categories.svelte.js';
+	import { network } from '$lib/offline.svelte.js';
 	import { isCollapsed, toggleCategory, expandCategory } from '$lib/collapse.svelte.js';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { slide } from 'svelte/transition';
@@ -112,8 +113,10 @@
 		e.preventDefault();
 	}
 
-	// Laden + Realtime-Subscription; Teardown beim Verlassen der Seite.
+	// Laden + Realtime-Subscription; Teardown beim Verlassen der Seite. Wieder
+	// online (`network.reconnects`): neu laden und offline Abgehaktes senden.
 	$effect(() => {
+		network.reconnects;
 		const household = households.activeId;
 		if (!auth.valid || !household) return;
 		return syncItems(household);
@@ -309,6 +312,20 @@
 			</Alert.Action>
 		</Alert.Root>
 	</div>
+{/if}
+
+<!-- Offline oder Server nicht erreichbar: die Liste ist der zuletzt geladene
+     Stand, Haken warten aufs Netz. Online kein Hinweis -- jeder Haken steht
+     dort kurz in der Warteschlange, der Text wuerde nur flackern. -->
+{#if !network.online || !network.reachable}
+	<p class="text-muted-foreground px-3 pt-3 text-center text-xs" role="status">
+		{network.online ? 'Keine Verbindung zum Server' : 'Offline'} – zuletzt geladener Stand.
+		{#if store.pending === 1}
+			1 Haken wird gesendet, sobald wieder Netz da ist.
+		{:else if store.pending > 1}
+			{store.pending} Haken werden gesendet, sobald wieder Netz da ist.
+		{/if}
+	</p>
 {/if}
 
 <svelte:window onpointerdown={closeOpen} onclickcapture={swallow} />

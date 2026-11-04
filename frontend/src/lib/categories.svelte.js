@@ -1,4 +1,11 @@
 import { pb } from './pocketbase.svelte.js';
+import {
+	readCache,
+	writeCache,
+	isNetworkError,
+	reportNetworkOk,
+	reportNetworkTrouble
+} from './offline.svelte.js';
 
 // Kategorien ("Wo einkaufen?") des aktiven Haushalts (Migration 1789477200).
 // Gelesen von allen Mitgliedern, geaendert nur von Haupt-Mitgliedern auf der
@@ -17,7 +24,10 @@ export const categories = $state({
 });
 
 // Kein $state: nur Steuerung, siehe CLAUDE.md zu $effect-Schleifen.
+// Haushalt, dessen Kategorien in `categories.list` stehen (Server oder Offline-Stand).
 let loadedFor = '';
+
+const cacheKey = (householdId) => `categories.${householdId}`;
 
 function bySort(a, b) {
 	return (a.sort ?? 0) - (b.sort ?? 0) || String(a.created).localeCompare(String(b.created));
@@ -42,22 +52,43 @@ export function categoryError(err, fallback) {
  */
 export function syncCategories(householdId) {
 	let cancelled = false;
-	if (loadedFor !== householdId) categories.list = [];
+	if (loadedFor !== householdId) {
+		// Offline-Stand, damit der Zettel auch ohne Netz nach Laeden gruppiert ist.
+		const cached = readCache(cacheKey(householdId));
+		categories.list = Array.isArray(cached) ? cached : [];
+		loadedFor = Array.isArray(cached) ? householdId : '';
+	}
 	categories.loading = loadedFor !== householdId;
 	categories.error = null;
+
+	// Abgelaufenes Token, offline weiter nutzbar (pocketbase.svelte.js): nur der
+	// Offline-Stand -- als Gast lieferte der Server eine leere Liste.
+	if (!pb.authStore.isValid) {
+		categories.loading = false;
+		return () => {};
+	}
+
 	const filter = pb.filter('household = {:h}', { h: householdId });
+	// Nie synchron aus dem $effect aufrufen: liest `categories.list`.
+	const persist = () => writeCache(cacheKey(householdId), $state.snapshot(categories.list));
 
 	pb.collection('categories')
 		.getFullList({ filter })
 		.then((records) => {
 			if (cancelled) return;
+			reportNetworkOk();
 			categories.list = records;
 			categories.loading = false;
 			loadedFor = householdId;
+			persist();
 		})
 		.catch((err) => {
 			if (cancelled) return;
-			categories.error = err?.message ?? 'Kategorien konnten nicht geladen werden.';
+			if (isNetworkError(err)) reportNetworkTrouble();
+			// Offline mit gespeichertem Stand: der steht schon da.
+			if (!(isNetworkError(err) && loadedFor === householdId)) {
+				categories.error = err?.message ?? 'Kategorien konnten nicht geladen werden.';
+			}
 			categories.loading = false;
 		});
 
@@ -74,13 +105,17 @@ export function syncCategories(householdId) {
 			} else {
 				list.push(e.record);
 			}
+			persist();
 		},
 		{ filter }
-	);
+	)
+		// Offline scheitert der Verbindungsaufbau; neu angemeldet wird ueber
+		// `network.reconnects` (+layout.svelte).
+		.catch(reportNetworkTrouble);
 
 	return () => {
 		cancelled = true;
-		pb.collection('categories').unsubscribe('*');
+		pb.collection('categories').unsubscribe('*').catch(() => {});
 	};
 }
 

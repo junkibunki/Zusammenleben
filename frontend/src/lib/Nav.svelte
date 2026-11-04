@@ -8,6 +8,7 @@
 	import { tapAvatar } from '$lib/easteregg.svelte.js';
 	import { households, activeHousehold } from '$lib/households.svelte.js';
 	import { navLinks } from '$lib/nav-links.svelte.js';
+	import { flushPending, pendingCount } from '$lib/items.svelte.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
@@ -18,6 +19,24 @@
 	const LINKS = $derived(navLinks());
 
 	let open = $state(false);
+
+	// Offline gesetzte Haken gehen beim Abmelden verloren (logout() loescht den
+	// Offline-Stand). Erst senden; was dann noch fehlt, bestaetigen lassen.
+	async function signOut() {
+		if (pendingCount() > 0) {
+			await flushPending();
+			const left = pendingCount();
+			if (
+				left > 0 &&
+				!confirm(
+					`${left === 1 ? '1 Haken ist noch nicht gesendet und geht' : `${left} Haken sind noch nicht gesendet und gehen`} beim Abmelden verloren. Trotzdem abmelden?`
+				)
+			) {
+				return;
+			}
+		}
+		await logout();
+	}
 
 	// Jede Navigation schliesst die Schublade -- auch Zurueck/Vorwaerts.
 	$effect(() => {
@@ -144,7 +163,7 @@
 						variant="ghost"
 						size="lg"
 						class="text-destructive hover:text-destructive h-11 w-full justify-start"
-						onclick={logout}
+						onclick={signOut}
 					>
 						<LogOutIcon class="size-4" />
 						Abmelden
