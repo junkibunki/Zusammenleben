@@ -91,17 +91,26 @@ function persist() {
 	if (loadedFor && pb.authStore.record) writeCache(itemsKey(loadedFor), $state.snapshot(store.items));
 }
 
-// Warteschlange: itemId -> { user, done, base, at }. Pro Eintrag nur der
-// *Zielzustand*, kein "umschalten" -- zweimal getippt ueberschreibt sich, und ein
-// doppelt gesendeter Eintrag kippt nichts zurueck. `base` ist der Stand vor dem
-// ersten noch nicht gesendeten Tipp. Jeder Haken laeuft hier durch, auch online:
-// erst gespeichert, dann gesendet -- so ueberlebt er einen haengenden Request,
-// waehrend dessen das Handy die App beendet.
+// Warteschlange: itemId -> Eintrag mit allem, was fuer diese Zeile noch nicht
+// beim Server ist. Jede Aenderung am Zettel laeuft hier durch, auch online: erst
+// gespeichert, dann gesendet -- so ueberlebt sie einen haengenden Request, waehrend
+// dessen das Handy die App beendet. Ein Eintrag haelt *Zielzustaende*, keine
+// Schritte; wer zweimal tippt, ueberschreibt sich, und doppelt Gesendetes kippt
+// nichts zurueck.
+//
+//   user      wessen Aenderung (nur der sendet sie)
+//   at        letzte Aenderung am Eintrag; zeigt, ob er waehrend des Sendens neu kam
+//   create    { name, category, household, createdAt } -- neu, noch nicht beim Server
+//   fields    { name?, note? } -- auf der Detailseite bearbeitet
+//   done      Ziel des Hakens; `base` = Stand vor dem ersten ungesendeten Tipp,
+//             `doneAt` = letzter Tipp
+//   del       loeschen
 const PENDING_KEY = 'pending';
 
 // Nach so langer Zeit ist ein Haken eher ein Irrtum als eine Auskunft: der
-// Artikel steht womoeglich laengst wieder auf dem Zettel.
-const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Artikel steht womoeglich laengst wieder auf dem Zettel. Gilt nur fuer den
+// Haken -- ein offline angelegter Eintrag soll auch nach Tagen noch ankommen.
+const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Ausweichstelle, wenn der localStorage nicht schreibbar ist (voll, gesperrt):
 // dann gilt die Warteschlange eben nur bis zum Neuladen.
@@ -111,15 +120,22 @@ function readPending() {
 	return pendingFallback ?? readCache(PENDING_KEY) ?? {};
 }
 
-/** Eintrag, der nicht (mehr) gesendet werden soll: zu alt oder nur hin und zurueck getippt. */
-function stale(entry) {
-	return entry.done === entry.base || Date.now() - entry.at > PENDING_MAX_AGE_MS;
+const hasDone = (entry) => entry.done !== undefined;
+
+/** Haken, der nicht (mehr) gesendet werden soll: hin und zurueck getippt oder zu alt. */
+function doneStale(entry) {
+	return entry.done === entry.base || Date.now() - entry.doneAt > DONE_MAX_AGE_MS;
 }
 
-/** Nur die eigenen zaehlen: Eintraege eines anderen Accounts verwirft flushPending(). */
+/** Bleibt fuer diesen Eintrag etwas zu senden? */
+function hasWork(entry) {
+	return Boolean(entry.del || entry.create || entry.fields || (hasDone(entry) && !doneStale(entry)));
+}
+
+/** Eigene Aenderungen, die wirklich noch rausgehen; die anderer Accounts bleiben liegen. */
 function countOwn(pending) {
 	const me = pb.authStore.record?.id;
-	return Object.values(pending).filter((e) => e.user === me).length;
+	return Object.values(pending).filter((e) => e.user === me && hasWork(e)).length;
 }
 
 function writePending(pending) {
@@ -127,52 +143,100 @@ function writePending(pending) {
 	store.pending = countOwn(pending);
 }
 
+/** Eintrag der eigenen Person aendern (der eines anderen Accounts wird ersetzt). */
+function updateEntry(itemId, change) {
+	const me = pb.authStore.record?.id;
+	if (!me) return;
+	const pending = readPending();
+	const entry = pending[itemId]?.user === me ? pending[itemId] : { user: me };
+	change(entry);
+	entry.at = Date.now();
+	pending[itemId] = entry;
+	writePending(pending);
+}
+
+/** Teile eines Eintrags entfernen; ist danach nichts mehr uebrig, den ganzen. */
+function stripPending(itemId, keys) {
+	const pending = readPending();
+	const entry = pending[itemId];
+	if (!entry) return;
+	for (const key of keys) delete entry[key];
+	if (!hasWork(entry)) delete pending[itemId];
+	writePending(pending);
+}
+
 /**
- * Gesendet, aber inzwischen neu getippt: der Server hat jetzt `base`. Ohne das
- * hielte ein schnelles Hin und Zurueck den neuen Tipp fuer "nichts geaendert"
- * und schickte ihn nicht -- obwohl der erste schon beim Server ist.
+ * Nach einem geglueckten Senden: Eintrag weg -- es sei denn, er wurde waehrenddessen
+ * geaendert. Dann ist das Anlegen erledigt, und der Server hat beim Haken jetzt
+ * den gesendeten Stand als Basis (sonst hielte ein schnelles Hin und Zurueck den
+ * neuen Tipp fuer "nichts geaendert", obwohl der erste schon beim Server ist).
  */
-function rebasePending(itemId, base) {
+function settlePending(itemId, sentEntry, sentDone) {
 	const pending = readPending();
-	if (!pending[itemId]) return;
-	pending[itemId].base = base;
+	const entry = pending[itemId];
+	if (!entry) return;
+	if (entry.at === sentEntry.at) {
+		delete pending[itemId];
+	} else {
+		delete entry.create;
+		if (sentDone && hasDone(entry)) entry.base = sentEntry.done;
+		if (!hasWork(entry)) delete pending[itemId];
+	}
 	writePending(pending);
 }
 
-function queueToggle(itemId, userId, done, base) {
-	const pending = readPending();
-	const prev = pending[itemId];
-	pending[itemId] = {
-		user: userId,
-		done,
-		base: prev?.user === userId ? prev.base : base,
-		at: Date.now()
-	};
-	writePending(pending);
-}
-
-/** Eintrag entfernen; mit `at` nur, wenn er seitdem nicht neu gesetzt wurde. */
-function dropPending(itemId, at) {
-	const pending = readPending();
-	if (!pending[itemId] || (at !== undefined && pending[itemId].at !== at)) return;
-	delete pending[itemId];
-	writePending(pending);
-}
-
-/** Offline-Haken auf einen Record vom Server (oder aus dem Offline-Stand) legen. */
+/** Ausstehende eigene Aenderungen auf einen Record vom Server (oder aus dem Offline-Stand) legen. */
 function withPending(record, pending = readPending()) {
 	const entry = pending[record.id];
 	const me = pb.authStore.record ?? null;
 	if (!entry || entry.user !== me?.id) return record;
-	record.done = entry.done;
-	record.done_by = entry.done ? entry.user : '';
-	record.expand = { ...(record.expand ?? {}), done_by: entry.done && me?.id === entry.user ? me : undefined };
+	if (entry.fields) Object.assign(record, entry.fields);
+	if (hasDone(entry) && !doneStale(entry)) {
+		record.done = entry.done;
+		record.done_by = entry.done ? entry.user : '';
+		record.expand = { ...(record.expand ?? {}), done_by: entry.done ? me : undefined };
+	}
 	return record;
 }
 
-// Was beim Server angekommen ist, waehrend eine Liste noch geladen wurde: deren
-// Antwort kann aelter sein als das Senden und haette sonst das letzte Wort.
-// id -> { seq, record }; syncItems() nimmt alles mit seq > Stand beim Start.
+/** PocketBase-Zeitstempel fuer jetzt ("2026-11-04 11:16:38.123Z"). */
+function nowStamp() {
+	return new Date().toISOString().replace('T', ' ');
+}
+
+/** Ein offline angelegter Eintrag als Record, solange der Server ihn nicht kennt. */
+function localRecord(id, entry) {
+	const me = pb.authStore.record ?? null;
+	const { createdAt, ...data } = entry.create;
+	return withPending(
+		{
+			id,
+			collectionName: 'items',
+			...data,
+			note: '',
+			done: false,
+			done_by: '',
+			added_by: entry.user,
+			created: createdAt,
+			updated: createdAt,
+			expand: { added_by: me?.id === entry.user ? me : undefined }
+		},
+		{ [id]: entry }
+	);
+}
+
+/** ID im Format von PocketBase (15 Zeichen a-z0-9) -- so steht sie schon offline fest. */
+function newId() {
+	const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+	const bytes = crypto.getRandomValues(new Uint8Array(15));
+	return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+}
+
+// Was sich beim Server geaendert hat, waehrend eine Liste noch geladen wurde
+// (eigenes Senden oder ein Realtime-Event): deren Antwort kann aelter sein und
+// haette sonst das letzte Wort -- ein gerade angelegter Eintrag fehlte, ein
+// gerade geloeschter kaeme zurueck. id -> { seq, record }, record null = geloescht;
+// syncItems() nimmt alles mit seq > Stand beim Start.
 let sentSeq = 0;
 const sent = new Map();
 
@@ -180,9 +244,25 @@ function noteSent(record) {
 	sent.set(record.id, { seq: ++sentSeq, record });
 }
 
+function noteDeleted(id) {
+	sent.set(id, { seq: ++sentSeq, record: null });
+}
+
+/**
+ * Vor dem ersten Senden eines Anlegens vermerken (ohne `at` zu aendern): kommt
+ * die Antwort nie an, kann der Eintrag trotzdem beim Server stehen. Loeschen
+ * muss ihn dann dort loeschen, statt ihn nur zu vergessen.
+ */
+function markCreateTried(itemId) {
+	const pending = readPending();
+	if (!pending[itemId]?.create || pending[itemId].tried) return;
+	pending[itemId].tried = true;
+	writePending(pending);
+}
+
 // Laeuft gerade ein Senden, merkt sich ein weiterer Aufruf nur, dass danach
 // nochmal gelesen werden muss -- so geht immer nur ein Request pro Zeile raus,
-// in der Reihenfolge der Tipps.
+// in der Reihenfolge der Aenderungen.
 let running = null;
 let flushAgain = false;
 let retryTimer = null;
@@ -196,6 +276,12 @@ function timeoutSignal(ms) {
 	const controller = new AbortController();
 	setTimeout(() => controller.abort(), ms);
 	return controller.signal;
+}
+
+/** Abbruch (eigener Timeout), Netz weg, 5xx, 429: spaeter nochmal. */
+function transient(err) {
+	const status = err?.status ?? 0;
+	return isNetworkError(err) || err?.isAbort || status >= 500 || status === 429;
 }
 
 /** Nochmal versuchen, solange die App offen ist -- mit wachsendem Abstand bis 1 min. */
@@ -213,7 +299,7 @@ function scheduleRetry() {
 /**
  * Die Warteschlange an den Server schicken. Bricht beim ersten Netzfehler ab und
  * versucht es spaeter erneut (Timer, wieder online, App wieder im Vordergrund,
- * der naechste Tipp). Das Promise endet erst, wenn auch ein waehrenddessen
+ * die naechste Aenderung). Das Promise endet erst, wenn auch ein waehrenddessen
  * angestossener Durchlauf fertig ist.
  */
 export function flushPending() {
@@ -232,46 +318,116 @@ export function flushPending() {
 	return running;
 }
 
+/** Einen Eintrag senden; liefert den Record vom Server (null nach dem Loeschen). */
+async function sendEntry(id, entry, me) {
+	const options = { expand: EXPAND, requestKey: null, signal: timeoutSignal(SEND_TIMEOUT_MS) };
+	const items = pb.collection('items');
+
+	if (entry.del) {
+		try {
+			await items.delete(id, { requestKey: null, signal: options.signal });
+		} catch (err) {
+			// Schon weg (anderes Geraet, oder ein frueheres Senden kam doch an).
+			if (err?.status !== 404) throw err;
+		}
+		return null;
+	}
+
+	const data = { ...(entry.fields ?? {}) };
+	if (hasDone(entry) && !doneStale(entry)) {
+		data.done = entry.done;
+		data.done_by = entry.done ? me : '';
+	}
+
+	if (entry.create) {
+		const { createdAt, ...create } = entry.create;
+		try {
+			return await items.create({ id, done: false, added_by: me, ...create, ...data }, options);
+		} catch (err) {
+			if (err?.status !== 400) throw err;
+			// Kam ein frueheres Senden doch an (Antwort im Funkloch verloren), meldet
+			// der Server die ID als vergeben. Dann ist nur noch der Rest zu senden.
+			if (!err?.response?.data?.id) {
+				// Sonst lehnt die Rule meist die Kategorie ab (inzwischen geloescht).
+				// Dann lieber ohne Kategorie als gar nicht -- der Artikel waere sonst weg.
+				if (!create.category) throw err;
+				return await items.create(
+					{ id, done: false, added_by: me, ...create, category: '', ...data },
+					options
+				);
+			}
+		}
+	}
+	return Object.keys(data).length ? items.update(id, data, options) : items.getOne(id, options);
+}
+
+/** Abgelehnte Aenderung: den Stand vom Server zurueckholen, sonst zeigt die Zeile Falsches. */
+async function restoreFromServer(id, entry) {
+	try {
+		const fresh = await pb.collection('items').getOne(id, { expand: EXPAND, requestKey: null });
+		if (readPending()[id]) return;
+		const idx = store.items.findIndex((i) => i.id === id);
+		if (idx > -1) store.items[idx] = fresh;
+		else if (fresh.household === loadedFor) store.items.push(fresh);
+	} catch (err) {
+		const idx = store.items.findIndex((i) => i.id === id);
+		if (err?.status === 404) {
+			// Gibt es beim Server nicht (mehr) -- auch ein abgelehntes Anlegen.
+			if (idx > -1) store.items.splice(idx, 1);
+			return;
+		}
+		// Wenigstens den Haken auf den Stand vor dem Tippen zurueck; den Rest
+		// bringt das naechste Laden.
+		const row = store.items[idx];
+		if (row && !readPending()[id] && hasDone(entry) && row.done !== entry.base) {
+			row.done = entry.base;
+			if (!entry.base) {
+				row.done_by = '';
+				row.expand = { ...(row.expand ?? {}), done_by: undefined };
+			}
+		}
+	}
+}
+
 async function flushOnce() {
 	const me = pb.authStore.record?.id;
-	// Abgelaufenes Token: erst nach dem naechsten Login senden.
-	if (!me || !pb.authStore.isValid) return;
+	// Abgelaufenes Token: erst nach dem naechsten Login senden. Sicher offline:
+	// gar nicht erst versuchen, das `online`-Event stoesst es wieder an.
+	if (!me || !pb.authStore.isValid || !navigator.onLine) return;
 	const queue = readPending();
 	if (!Object.values(queue).some((e) => e.user === me)) return;
 	let retry = false;
 	try {
 		for (const [id, entry] of Object.entries(queue)) {
-			// Inzwischen neu getippt oder schon gesendet? Dann gilt der neuere Stand.
+			// Inzwischen geaendert oder schon gesendet? Dann gilt der neuere Stand.
 			if (readPending()[id]?.at !== entry.at) continue;
 			// Von einem anderen Account am selben Geraet: liegen lassen, bis der sich
 			// wieder anmeldet. Abmelden raeumt sie ab (logout()).
 			if (entry.user !== me) continue;
-			// Hin und zurueck getippt oder zu alt: nicht senden, sonst ueberschriebe
-			// das, was andere inzwischen gesetzt haben. Das naechste Laden zeigt den
-			// Stand vom Server.
-			if (stale(entry)) {
-				dropPending(id, entry.at);
+			// Nur hin und zurueck getippt, oder der Haken ist zu alt: nicht senden,
+			// sonst ueberschriebe das, was andere inzwischen gesetzt haben.
+			if (!hasWork(entry)) {
+				stripPending(id, ['done', 'base', 'doneAt']);
 				continue;
 			}
 			try {
-				const record = await pb.collection('items').update(
-					id,
-					{ done: entry.done, done_by: entry.done ? me : '' },
-					{ expand: EXPAND, requestKey: null, signal: timeoutSignal(SEND_TIMEOUT_MS) }
-				);
+				const sentDone = hasDone(entry) && !doneStale(entry);
+				if (entry.create && !entry.del) markCreateTried(id);
+				const record = await sendEntry(id, entry, me);
 				reportNetworkOk();
+				settlePending(id, entry, sentDone);
+				if (!record) {
+					noteDeleted(id);
+					continue;
+				}
 				noteSent(record);
-				dropPending(id, entry.at);
-				// Schon wieder getippt? Dann hat der Server jetzt diesen Stand als Basis.
-				if (readPending()[id]) rebasePending(id, entry.done);
-				// Nur uebernehmen, wenn nicht schon wieder getippt wurde.
-				const idx = store.items.findIndex((i) => i.id === id);
-				if (idx > -1 && !readPending()[id]) store.items[idx] = record;
+				// Nur uebernehmen, wenn nicht schon wieder geaendert wurde.
+				if (!readPending()[id]) {
+					const idx = store.items.findIndex((i) => i.id === id);
+					if (idx > -1) store.items[idx] = record;
+				}
 			} catch (err) {
-				// Abbruch kommt hier nur vom eigenen Timeout (requestKey: null). 5xx
-				// und 429 sind voruebergehend -- etwa Caddys 502 waehrend eines Deploys.
-				const status = err?.status ?? 0;
-				if (isNetworkError(err) || err?.isAbort || status >= 500 || status === 429) {
+				if (transient(err)) {
 					reportNetworkTrouble();
 					retry = true;
 					break;
@@ -279,35 +435,14 @@ async function flushOnce() {
 				// Token abgelaufen: nach dem neuen Login geht es weiter, nicht verwerfen.
 				if (err?.status === 401) break;
 				dropPending(id, entry.at);
-				const idx = store.items.findIndex((i) => i.id === id);
 				if (err?.status === 404) {
 					// Inzwischen geloescht ("Aufraeumen" auf einem anderen Geraet).
+					const idx = store.items.findIndex((i) => i.id === id);
 					if (idx > -1) store.items.splice(idx, 1);
 					continue;
 				}
 				store.error = err?.message ?? 'Speichern fehlgeschlagen';
-				// Den Stand vom Server zurueckholen, sonst zeigt die Zeile einen Haken,
-				// den es nicht gibt.
-				if (idx > -1) {
-					try {
-						const fresh = await pb
-							.collection('items')
-							.getOne(id, { expand: EXPAND, requestKey: null });
-						const at = store.items.findIndex((i) => i.id === id);
-						if (at > -1 && !readPending()[id]) store.items[at] = fresh;
-					} catch {
-						// Wenigstens auf den Stand vor dem Tippen zurueck; den Rest
-						// bringt das naechste Laden.
-						const row = store.items.find((i) => i.id === id);
-						if (row && !readPending()[id] && row.done !== entry.base) {
-							row.done = entry.base;
-							if (!entry.base) {
-								row.done_by = '';
-								row.expand = { ...(row.expand ?? {}), done_by: undefined };
-							}
-						}
-					}
-				}
+				await restoreFromServer(id, entry);
 			}
 		}
 	} finally {
@@ -319,6 +454,14 @@ async function flushOnce() {
 		clearTimeout(retryTimer);
 		retryDelay = 5000;
 	}
+}
+
+/** Eintrag entfernen; mit `at` nur, wenn er seitdem nicht neu gesetzt wurde. */
+function dropPending(itemId, at) {
+	const pending = readPending();
+	if (!pending[itemId] || (at !== undefined && pending[itemId].at !== at)) return;
+	delete pending[itemId];
+	writePending(pending);
 }
 
 // Senden nicht nur von der Listenseite aus: Nav.svelte importiert dieses Modul,
@@ -339,7 +482,7 @@ if (typeof window !== 'undefined') {
 	setTimeout(() => flushPending(), 0);
 }
 
-/** Eigene Haken, die noch nicht beim Server sind -- frisch gelesen, nicht aus `store`. */
+/** Eigene Aenderungen, die noch nicht beim Server sind -- frisch gelesen, nicht aus `store`. */
 export function pendingCount() {
 	return countOwn(readPending());
 }
@@ -388,25 +531,47 @@ export function syncItems(householdId) {
 		.then((loaded) => {
 			if (cancelled) return;
 			reportNetworkOk();
-			// Waehrend des Ladens Gesendetes ist neuer als diese Antwort.
-			const records = loaded.map((r) => {
-				const s = sent.get(r.id);
-				return s && s.seq > sentBefore ? s.record : r;
-			});
-			// Offline-Haken gegen den Server abgleichen. Verworfen wird, was der
-			// Server schon so hat, ein Hin-und-zurueck-Tippen (Ziel = Ausgangsstand)
-			// und was aelter als einen Tag ist (`stale`): das soll eine Aenderung
-			// anderer nicht ueberschreiben. Sonst gewinnt der
-			// eigene Haken -- wer im Laden abhakt, weiss es am besten. Bewusst kein
+			// Was sich waehrend des Ladens geaendert hat, ist neuer als diese Antwort:
+			// geaendert ersetzt, geloescht faellt raus, neu angelegt kommt dazu.
+			const fresh = (id) => {
+				const s = sent.get(id);
+				return s && s.seq > sentBefore ? s : null;
+			};
+			const records = loaded
+				.filter((r) => fresh(r.id)?.record !== null)
+				.map((r) => fresh(r.id)?.record ?? r);
+			for (const [id, s] of sent) {
+				if (s.seq <= sentBefore || !s.record || s.record.household !== householdId) continue;
+				if (!records.some((r) => r.id === id)) records.push(s.record);
+			}
+			// Ausstehendes gegen den Server abgleichen. Kennt er einen offline
+			// angelegten Eintrag schon, ist das Anlegen erledigt. Beim Haken wird
+			// verworfen, was der Server schon so hat, ein Hin-und-zurueck-Tippen
+			// (Ziel = Ausgangsstand) und was aelter als einen Tag ist: das soll eine
+			// Aenderung anderer nicht ueberschreiben. Sonst gewinnt die eigene
+			// Aenderung -- wer im Laden abhakt, weiss es am besten. Bewusst kein
 			// Vergleich mit `updated`: das aendert sich auch bei Name oder Notiz.
 			const queue = readPending();
 			for (const r of records) {
 				const entry = queue[r.id];
 				if (!entry) continue;
-				if (entry.done === r.done || stale(entry)) dropPending(r.id, entry.at);
+				if (entry.create) stripPending(r.id, ['create']);
+				// Nicht waehrend eines Sendens: ein haengender aelterer Tipp kann noch
+				// ankommen, und der neuere waere dann schon gestrichen.
+				if (hasDone(entry) && !running && (entry.done === r.done || doneStale(entry))) {
+					stripPending(r.id, ['done', 'base', 'doneAt']);
+				}
 			}
+			const me = pb.authStore.record?.id;
 			const left = readPending();
-			store.items = records.map((r) => withPending(r, left));
+			const own = (id) => left[id]?.user === me;
+			const list = records.filter((r) => !(own(r.id) && left[r.id].del)).map((r) => withPending(r, left));
+			// Offline Angelegtes, das der Server noch nicht kennt, bleibt stehen.
+			for (const [id, entry] of Object.entries(left)) {
+				if (!own(id) || !entry.create || entry.del || entry.create.household !== householdId) continue;
+				if (!list.some((r) => r.id === id)) list.push(localRecord(id, entry));
+			}
+			store.items = list;
 			store.loading = false;
 			loadedFor = householdId;
 			persist();
@@ -435,19 +600,24 @@ export function syncItems(householdId) {
 				if (e.record.household !== householdId) return;
 				const items = store.items;
 				const idx = items.findIndex((x) => x.id === e.record.id);
-				// Ein noch nicht gesendeter eigener Haken bleibt sichtbar.
-				const record = withPending(e.record);
+				const entry = readPending()[e.record.id];
+				const mine = entry?.user === pb.authStore.record?.id;
 
-				if (e.action === 'create') {
-					// idx > -1 heisst: wir haben das Item lokal schon optimistisch eingefuegt.
-					if (idx === -1) items.push(record);
-					else items[idx] = record;
-				} else if (e.action === 'update') {
-					if (idx > -1) items[idx] = record;
-					else items.push(record);
-				} else if (e.action === 'delete') {
+				// Fuer ein Laden, das gerade laeuft und aelter sein kann als dieses Event.
+				if (e.action === 'delete') noteDeleted(e.record.id);
+				else noteSent(e.record);
+
+				if (e.action === 'delete') {
 					if (idx > -1) items.splice(idx, 1);
 					dropPending(e.record.id);
+				} else if (mine && entry.del) {
+					// Hier schon geloescht, das Loeschen ist nur noch nicht gesendet.
+				} else {
+					// Noch nicht gesendete eigene Aenderungen bleiben sichtbar.
+					const record = withPending(e.record);
+					// idx > -1 bei `create` heisst: lokal schon eingefuegt.
+					if (idx > -1) items[idx] = record;
+					else items.push(record);
 				}
 				persist();
 			},
@@ -464,46 +634,46 @@ export function syncItems(householdId) {
 	};
 }
 
+// --- Aenderungen ---------------------------------------------------------------
+// Alle optimistisch: erst lokal und in die Warteschlange, dann senden
+// (flushPending). Lehnt der Server ab, holt flushPending() den Stand zurueck und
+// meldet den Fehler in `store.error`; ohne Netz wartet die Aenderung.
+
 /** `category` ist die ID einer Kategorie des aktiven Haushalts; leer = ohne. */
 export async function addItem(name, category = '') {
 	const trimmed = name.trim();
-	if (!trimmed) return;
+	const me = pb.authStore.record ?? null;
+	if (!trimmed || !me || !households.activeId) return;
 
-	let record;
-	try {
-		record = await pb.collection('items').create(
-			{
-				name: trimmed,
-				category: category || '',
-				done: false,
-				added_by: pb.authStore.record?.id ?? '',
-				household: households.activeId
-			},
-			{ expand: EXPAND }
-		);
-	} catch (err) {
-		throw isNetworkError(err) ? new Error(OFFLINE_MESSAGE) : err;
-	}
-
-	if (!store.items.some((i) => i.id === record.id)) store.items.push(record);
+	const id = newId();
+	updateEntry(id, (entry) => {
+		entry.create = {
+			name: trimmed,
+			category: category || '',
+			household: households.activeId,
+			createdAt: nowStamp()
+		};
+	});
+	const entry = readPending()[id];
+	if (entry && !store.items.some((i) => i.id === id)) store.items.push(localRecord(id, entry));
 	persist();
+	flushPending();
 
 	// Osterei: nur beim Anlegenden, nicht ueber die Realtime-Subscription -- sonst
 	// wuerfelt jedes Geraet fuer denselben Eintrag noch einmal mit.
 	maybeFly();
 }
 
-/**
- * Optimistisch abhaken: erst lokal und in die Warteschlange, dann senden
- * (flushPending). Lehnt der Server ab, holt flushPending() den Stand zurueck
- * und meldet den Fehler; ohne Netz wartet der Haken.
- */
 export function toggleItem(item) {
 	const me = pb.authStore.record ?? null;
 	if (!me) return;
 	const done = !item.done;
 
-	queueToggle(item.id, me.id, done, item.done);
+	updateEntry(item.id, (entry) => {
+		if (!hasDone(entry)) entry.base = item.done;
+		entry.done = done;
+		entry.doneAt = Date.now();
+	});
 	// Der eigene User steht schon im authStore, also kann der Name sofort stehen.
 	item.done = done;
 	item.done_by = done ? me.id : '';
@@ -512,57 +682,80 @@ export function toggleItem(item) {
 	flushPending();
 }
 
-export async function deleteItem(item) {
-	const idx = store.items.findIndex((i) => i.id === item.id);
-	const removed = idx > -1 ? store.items.splice(idx, 1)[0] : null;
-
-	try {
-		await pb.collection('items').delete(item.id);
-		dropPending(item.id);
-		persist();
-	} catch (err) {
-		if (removed && !store.items.some((i) => i.id === removed.id)) {
-			store.items.splice(idx, 0, removed);
-		}
-		store.error = isNetworkError(err) ? OFFLINE_MESSAGE : (err?.message ?? 'Löschen fehlgeschlagen');
+export function deleteItem(item) {
+	const pending = readPending();
+	const entry = pending[item.id];
+	if (entry?.create && !entry.tried && entry.user === pb.authStore.record?.id) {
+		// Nie gesendet, also nie beim Server angekommen: einfach vergessen.
+		delete pending[item.id];
+		writePending(pending);
+	} else {
+		updateEntry(item.id, (e) => {
+			for (const key of Object.keys(e)) if (key !== 'user') delete e[key];
+			e.del = true;
+		});
 	}
+	const idx = store.items.findIndex((i) => i.id === item.id);
+	if (idx > -1) store.items.splice(idx, 1);
+	persist();
+	flushPending();
 }
 
-export async function clearDone() {
-	const done = store.items.filter((i) => i.done);
-	for (const item of done) {
-		await deleteItem(item);
-	}
+export function clearDone() {
+	for (const item of store.items.filter((i) => i.done)) deleteItem(item);
 }
 
 /** Maximale Laenge von `note` -- muss mit Migration 1756000006 uebereinstimmen. */
 export const NOTE_MAX = 2000;
 
-/**
- * Ein einzelnes Item vom Server holen. Die Detailseite kann nicht aus `store`
- * lesen: wird sie direkt geladen (Reload, Lesezeichen), lief syncItems() nie.
- */
-export function loadItem(id) {
-	return pb.collection('items').getOne(id, { expand: EXPAND });
+/** Eintrag aus dem, was das Geraet schon hat: Liste im Speicher oder Offline-Stand. */
+function findLocal(id) {
+	const inStore = store.items.find((i) => i.id === id);
+	if (inStore) return withPending($state.snapshot(inStore));
+	const cached = readCache(itemsKey(households.activeId));
+	const record = Array.isArray(cached) ? cached.find((i) => i.id === id) : null;
+	if (record) return withPending(record);
+	const entry = readPending()[id];
+	return entry?.create && !entry.del ? localRecord(id, entry) : null;
 }
 
 /**
- * Titel und Beschreibung speichern. Aktualisiert den Store gleich mit, damit
- * die Liste beim Zurueckgehen nicht erst auf das Realtime-Event warten muss --
- * beim Verlassen der Listenseite ist die Subscription abgemeldet.
+ * Ein einzelnes Item fuer die Detailseite. Die kann nicht nur aus `store` lesen:
+ * wird sie direkt geladen (Reload, Lesezeichen), lief syncItems() nie. Ohne Netz,
+ * und fuer offline Angelegtes, das der Server noch nicht kennt, kommt es vom Geraet.
  */
-export async function saveItemDetails(id, { name, note }) {
-	const record = await pb.collection('items').update(
-		id,
-		{ name: name.trim(), note: note.trim() },
-		{ expand: EXPAND }
-	);
-
-	const idx = store.items.findIndex((i) => i.id === id);
-	if (idx > -1) {
-		store.items[idx] = withPending(record);
-		persist();
+export async function loadItem(id) {
+	const entry = readPending()[id];
+	const unreachable = !navigator.onLine || !network.reachable || !pb.authStore.isValid;
+	if (entry?.create || unreachable) {
+		const local = findLocal(id);
+		if (local) return local;
 	}
+	try {
+		const record = await pb
+			.collection('items')
+			.getOne(id, { expand: EXPAND, signal: timeoutSignal(SEND_TIMEOUT_MS) });
+		return withPending(record);
+	} catch (err) {
+		if (!transient(err)) throw err;
+		const local = findLocal(id);
+		if (local) return local;
+		throw new Error(OFFLINE_MESSAGE);
+	}
+}
 
-	return record;
+/**
+ * Titel und Beschreibung speichern. Aktualisiert die Liste gleich mit, damit sie
+ * beim Zurueckgehen nicht erst auf das Realtime-Event warten muss -- beim
+ * Verlassen der Listenseite ist die Subscription abgemeldet.
+ */
+export function saveItemDetails(id, { name, note }) {
+	const fields = { name: name.trim(), note: note.trim() };
+	updateEntry(id, (entry) => {
+		entry.fields = { ...(entry.fields ?? {}), ...fields };
+	});
+	const row = store.items.find((i) => i.id === id);
+	if (row) Object.assign(row, fields);
+	persist();
+	flushPending();
 }

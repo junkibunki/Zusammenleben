@@ -58,12 +58,20 @@ async function navigate(request) {
 	let timer;
 	try {
 		const response = await Promise.race([
-			fetch(request),
+			// `no-cache`: immer beim Server nachfragen. PocketBase schickt index.html
+			// ohne Cache-Control, der Browser haelt sie dann heuristisch fuer frisch
+			// und liefert sie aus dem HTTP-Cache -- auch offline, auch nach einem
+			// Deploy, mit Verweisen auf Chunks, die es nicht mehr gibt (weisse Seite).
+			fetch(request.url, { cache: 'no-cache', credentials: 'same-origin' }),
 			new Promise((_, reject) => {
 				timer = setTimeout(() => reject(new Error('timeout')), NAVIGATE_TIMEOUT_MS);
 			})
 		]);
-		return response.status >= 500 ? shell : response;
+		if (response.status >= 500) return shell;
+		// Eine Navigation darf keine schon gefolgte Umleitung bekommen (Chrome zeigt
+		// dann eine Fehlerseite) -- etwa PocketBase "/_" -> "/_/". Weitergeben.
+		if (response.redirected) return Response.redirect(response.url, 302);
+		return response;
 	} catch {
 		return shell;
 	} finally {

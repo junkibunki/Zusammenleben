@@ -12,6 +12,13 @@ Lesen, bevor du am Service Worker, an `push.svelte.js` oder an `pb/pb_hooks/` ar
   SvelteKits Build-Ordner, also auf `/_/` prüfen, nicht auf `/_`. Die *Daten* für offline
   liegen im localStorage (`lib/offline.svelte.js`). `push` und `notificationclick`
   stehen in derselben Datei.
+* **Offline weiße Seite nach einem neuen Build**, in der Konsole `Failed to fetch
+  dynamically imported module: …/_app/immutable/entry/start.<hash>.js` mit einem Hash, der
+  im Cache des Workers gar nicht vorkommt. Ursache: PocketBase liefert `index.html` ohne
+  `Cache-Control`, der Browser hält sie heuristisch für frisch, und ein `fetch(request)`
+  im Worker bekommt sie offline aus dem HTTP-Cache — die *alte* Hülle mit Verweisen auf
+  Chunks, deren Cache `activate` schon gelöscht hat. Seitenaufrufe deshalb mit
+  `cache: 'no-cache'` holen; dann scheitert der Abruf offline und die richtige Hülle kommt.
 * **Das SDK baut einen Realtime-Kanal nicht wieder auf, dessen erster Verbindungsversuch
   scheitert** (App offline gestartet): `subscribe()` lehnt ab und bleibt getrennt. Erst
   ein bestehender Kanal versucht es endlos neu. Deshalb lesen die Sync-Effekte

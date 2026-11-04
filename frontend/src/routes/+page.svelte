@@ -315,15 +315,15 @@
 {/if}
 
 <!-- Offline oder Server nicht erreichbar: die Liste ist der zuletzt geladene
-     Stand, Haken warten aufs Netz. Online kein Hinweis -- jeder Haken steht
-     dort kurz in der Warteschlange, der Text wuerde nur flackern. -->
+     Stand, Aenderungen warten aufs Netz. Online kein Hinweis -- jede Aenderung
+     steht dort kurz in der Warteschlange, der Text wuerde nur flackern. -->
 {#if !network.online || !network.reachable}
 	<p class="text-muted-foreground px-3 pt-3 text-center text-xs" role="status">
 		{network.online ? 'Keine Verbindung zum Server' : 'Offline'} – zuletzt geladener Stand.
 		{#if store.pending === 1}
-			1 Haken wird gesendet, sobald wieder Netz da ist.
+			1 Änderung wird gesendet, sobald wieder Netz da ist.
 		{:else if store.pending > 1}
-			{store.pending} Haken werden gesendet, sobald wieder Netz da ist.
+			{store.pending} Änderungen werden gesendet, sobald wieder Netz da ist.
 		{/if}
 	</p>
 {/if}

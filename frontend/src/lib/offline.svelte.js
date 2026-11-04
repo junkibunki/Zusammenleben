@@ -48,7 +48,7 @@ export function isNetworkError(err) {
 	return err?.status === 0 && !err?.isAbort;
 }
 
-/** Text fuer Aktionen, die offline nicht gehen (Anlegen, Loeschen, Bearbeiten). */
+/** Text fuer das, was offline nicht geht (alles ausser dem Zettel selbst). */
 export const OFFLINE_MESSAGE = 'Keine Verbindung. Das geht erst wieder mit Netz.';
 
 // `reconnects` zaehlt die Neustarts. Die Sync-Effekte lesen ihn und starten

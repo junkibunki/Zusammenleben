@@ -20,7 +20,7 @@
 
 	let open = $state(false);
 
-	// Offline gesetzte Haken gehen beim Abmelden verloren (logout() loescht den
+	// Offline gemachte Aenderungen am Zettel gehen beim Abmelden verloren (logout() loescht den
 	// Offline-Stand). Erst senden; was dann noch fehlt, bestaetigen lassen.
 	async function signOut() {
 		if (pendingCount() > 0) {
@@ -29,7 +29,7 @@
 			if (
 				left > 0 &&
 				!confirm(
-					`${left === 1 ? '1 Haken ist noch nicht gesendet und geht' : `${left} Haken sind noch nicht gesendet und gehen`} beim Abmelden verloren. Trotzdem abmelden?`
+					`${left === 1 ? '1 Änderung am Zettel ist noch nicht gesendet und geht' : `${left} Änderungen am Zettel sind noch nicht gesendet und gehen`} beim Abmelden verloren. Trotzdem abmelden?`
 				)
 			) {
 				return;

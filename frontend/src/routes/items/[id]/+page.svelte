@@ -1,6 +1,7 @@
 <script>
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
 	import AlertCircleIcon from '@lucide/svelte/icons/circle-alert';
 	import { auth } from '$lib/pocketbase.svelte.js';
@@ -38,7 +39,10 @@
 		loading = true;
 		error = '';
 
-		loadItem(wanted)
+		// untrack: loadItem() liest vor seinem ersten await $state (Liste,
+		// Erreichbarkeit). Haengt der Effekt daran, startet ihn jedes Senden oder
+		// Wiederverbinden im Hintergrund neu -- und ueberschreibt, was gerade getippt wird.
+		untrack(() => loadItem(wanted))
 			.then((record) => {
 				if (cancelled) return;
 				item = record;
