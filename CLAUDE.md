@@ -145,8 +145,9 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 │                                  # Export, Freigabe; vorlagen/ = freigegebene
 │                                  # Trainings anderer kopieren; privat, im Menue
 │                                  # nur mit users.show_training), leseliste/
-                                 # (privat: Sterne, Kommentar, Wunschliste),
-                                 # residents/,
+│                                  # (privat: Sterne, Kommentar, Wunschliste;
+│                                  # [id]/ = Bearbeiten, neu = Anlegen),
+│                                  # residents/,
 │                                  # login/
 ├── pb/
 │   ├── pocketbase(.exe)           # gitignored, v0.23+ noetig (getestet: 0.40.2)

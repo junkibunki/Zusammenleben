@@ -51,6 +51,8 @@
 			? 'Eintrag'
 			: page.url.pathname.startsWith('/zusammen/')
 				? 'Müssen wir mal machen'
+				: page.url.pathname.startsWith('/leseliste/')
+				? 'Buch'
 				: page.url.pathname === '/haushalte'
 				? 'Haushalte'
 				: page.url.pathname === '/einstellungen'

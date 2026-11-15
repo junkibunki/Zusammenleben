@@ -17,6 +17,12 @@ export const books = $state({
 	error: null
 });
 
+/**
+ * Welcher Reiter und welches Jahr der Liste offen sind. Im Modul statt in der
+ * Seite, damit die Liste nach der Bearbeiten-Seite genau so wieder dasteht.
+ */
+export const bookView = $state({ tab: 'gelesen', year: new Date().getFullYear() });
+
 // Bewusst *kein* $state: syncBooks() laeuft in einem $effect (CLAUDE.md).
 // Pro Nutzer: nach Ab- und Anmelden im selben Tab darf die Liste der vorigen
 // Person nicht stehen bleiben -- sie ist privat.
@@ -137,15 +143,31 @@ export async function updateBook(book, data) {
 	}
 }
 
-/** Buch loeschen. Optimistisch, Rollback bei einem Fehler. */
+/**
+ * Ein Buch fuer die Bearbeiten-Seite: aus der geladenen Liste, sonst (Deeplink,
+ * Neuladen der Seite) vom Server. Wirft bei einem Fehler weiter (404 = weg).
+ */
+export async function loadBook(id) {
+	// `owner` mitpruefen: nach einem Nutzerwechsel kann die Liste noch die der
+	// vorigen Person sein, bis syncBooks() sie leert.
+	const known = books.items.find((b) => b.id === id && b.owner === pb.authStore.record?.id);
+	if (known) return known;
+	return pb.collection(COLLECTION).getOne(id);
+}
+
+/**
+ * Buch loeschen. Optimistisch aus der Liste, Rollback bei einem Fehler; wirft
+ * weiter, damit die Bearbeiten-Seite stehen bleibt und den Fehler zeigt.
+ */
 export async function deleteBook(book) {
 	const idx = books.items.findIndex((b) => b.id === book.id);
-	if (idx === -1) return;
-	const [removed] = books.items.splice(idx, 1);
+	const removed = idx > -1 ? books.items.splice(idx, 1)[0] : null;
 	try {
 		await pb.collection(COLLECTION).delete(book.id);
 	} catch (err) {
-		if (!books.items.some((b) => b.id === removed.id)) books.items.splice(idx, 0, removed);
-		books.error = err?.message ?? 'Löschen fehlgeschlagen';
+		if (removed && !books.items.some((b) => b.id === removed.id)) {
+			books.items.splice(Math.min(idx, books.items.length), 0, removed);
+		}
+		throw err;
 	}
 }
