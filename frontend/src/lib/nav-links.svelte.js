@@ -5,6 +5,7 @@ import EuroIcon from '@lucide/svelte/icons/euro';
 import GiftIcon from '@lucide/svelte/icons/gift';
 import PartyPopperIcon from '@lucide/svelte/icons/party-popper';
 import DumbbellIcon from '@lucide/svelte/icons/dumbbell';
+import BookOpenIcon from '@lucide/svelte/icons/book-open';
 import UsersIcon from '@lucide/svelte/icons/users';
 import UserIcon from '@lucide/svelte/icons/user';
 import { auth } from './pocketbase.svelte.js';
@@ -45,6 +46,7 @@ export function navLinks() {
 			title: 'Müssen wir mal machen',
 			icon: PartyPopperIcon
 		},
+		{ href: '/leseliste', label: 'Leseliste', title: 'Leseliste', icon: BookOpenIcon },
 		...(showTraining
 			? [{ href: '/training', label: 'Training', title: 'Training', icon: DumbbellIcon }]
 			: []),

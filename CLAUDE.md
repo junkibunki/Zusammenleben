@@ -105,6 +105,8 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 │       │   ├── ideas.svelte.js       # $state des Ideen-Feeds + Realtime
 │       │   ├── expenses.svelte.js    # $state der Ausgaben + Realtime, Cent-Aufteilung
 │       │   ├── wishes.svelte.js      # $state der Wuensche der *anderen* + eigener Zaehler
+│       │   ├── books.svelte.js       # private Leseliste (gelesen pro Jahr / will ich lesen)
+│       │   ├── book-search.js        # Vorschlaege aus Open Library (Browser fragt direkt)
 │       │   ├── push.svelte.js        # Abo an-/abmelden, Zustand der Erlaubnis
 │       │   ├── offline.svelte.js     # localStorage-Stand (Zettel, Haushalte, Kategorien,
 │       │   │                         # Haken-Warteschlange), online/offline-Zustand
@@ -142,7 +144,9 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 │                                  # einstellungen/ = Trainings, Uebungen, Tage,
 │                                  # Export, Freigabe; vorlagen/ = freigegebene
 │                                  # Trainings anderer kopieren; privat, im Menue
-│                                  # nur mit users.show_training), residents/,
+│                                  # nur mit users.show_training), leseliste/
+                                 # (privat: Sterne, Kommentar, Wunschliste),
+                                 # residents/,
 │                                  # login/
 ├── pb/
 │   ├── pocketbase(.exe)           # gitignored, v0.23+ noetig (getestet: 0.40.2)
