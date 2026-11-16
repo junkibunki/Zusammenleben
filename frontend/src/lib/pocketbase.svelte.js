@@ -184,6 +184,14 @@ export async function setQuickNav(paths) {
 	pb.authStore.save(pb.authStore.token, record);
 }
 
+/** Im Menue ausgeblendete Pfade (`users.hidden_nav`, Migration 1791032400). */
+export async function setHiddenNav(paths) {
+	const me = pb.authStore.record;
+	if (!me) throw new Error('Nicht angemeldet');
+	const record = await pb.collection('users').update(me.id, { hidden_nav: paths });
+	pb.authStore.save(pb.authStore.token, record);
+}
+
 /**
  * Laesst PocketBase die Mail "Passwort zuruecksetzen" an die eigene Adresse
  * schicken. Der Link darin fuehrt auf die Bestaetigungsseite von PocketBase.

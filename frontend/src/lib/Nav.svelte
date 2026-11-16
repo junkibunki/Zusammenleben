@@ -7,7 +7,7 @@
 	import { auth, logout, avatarUrl } from '$lib/pocketbase.svelte.js';
 	import { tapAvatar } from '$lib/easteregg.svelte.js';
 	import { households, activeHousehold } from '$lib/households.svelte.js';
-	import { navLinks } from '$lib/nav-links.svelte.js';
+	import { navLinks, allLinks } from '$lib/nav-links.svelte.js';
 	import { flushPending, pendingCount } from '$lib/items.svelte.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -57,7 +57,10 @@
 				? 'Haushalte'
 				: page.url.pathname === '/einstellungen'
 					? 'Haushalt-Einstellungen'
-					: ['/training', '/training/kalender', '/training/feed'].includes(page.url.pathname)
+					: page.url.pathname === '/profile/navigation'
+						? 'Navigation'
+					: ['/training', '/training/kalender', '/training/feed'].includes(page.url.pathname) ||
+						  page.url.pathname.startsWith('/training/feed/')
 						? 'Training'
 						: page.url.pathname === '/training/einstellungen'
 							? 'Training einrichten'
@@ -67,7 +70,7 @@
 								? 'Körpergewicht'
 								: page.url.pathname.startsWith('/training/uebung/')
 									? 'Übung'
-									: (LINKS.find((l) => l.href === page.url.pathname)?.title ?? 'Einkaufsliste')
+									: (allLinks().find((l) => l.href === page.url.pathname)?.title ?? 'Einkaufsliste')
 	);
 	const photo = $derived(avatarUrl(auth.user));
 	const label = $derived(auth.user?.name || auth.user?.email?.split('@')[0] || '');

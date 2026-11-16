@@ -416,8 +416,8 @@
 			</div>
 			<p class="text-muted-foreground text-sm">
 				{#if workout.shared && !auth.user?.show_training}
-					Gerade für niemanden sichtbar: Freigaben gelten nur, solange „Training anzeigen“ im
-					<a href="/profile" class="underline underline-offset-4">Profil</a> eingeschaltet ist.
+					Gerade für niemanden sichtbar: Freigaben gelten nur, solange „Training“ unter
+					<a href="/profile/navigation" class="underline underline-offset-4">Profil → Navigation</a> eingeblendet ist.
 				{:else}
 					Alle in der App können die Übungen dieses Trainings sehen und in ihren Plan kopieren –
 					deine eingetragenen Gewichte nicht.

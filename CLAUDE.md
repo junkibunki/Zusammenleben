@@ -134,12 +134,14 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 │                                  # Erweiterungsvorschlaege), einstellungen/
 │                                  # (Kategorien + Autoname, nur Haupt-Mitglieder),
 │                                  # ausgaben/ (teilen,
-│                                  # Salden, wer-schuldet-wem), profile/,
+│                                  # Salden, wer-schuldet-wem), profile/ (+
+│                                  # navigation/ = Menue + Schnellleiste),
 │                                  # wuensche/ (Wuensch dir was: eigene Wuensche
 │                                  # sind unsichtbar, nur gezaehlt), zusammen/
 │                                  # (+ [id]/ mit Termin, Kommentaren,
 │                                  # Deeplink), training/
 │                                  # (Saetze eintragen, Entry*; kalender/, feed/,
+│                                  # feed/sichtbarkeit/ = Trainings oeffentlich,
 │                                  # koerpergewicht/, uebung/[id]/ = Verlauf;
 │                                  # einstellungen/ = Trainings, Uebungen, Tage,
 │                                  # Export, Freigabe; vorlagen/ = freigegebene

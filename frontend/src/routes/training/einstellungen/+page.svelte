@@ -247,8 +247,8 @@
 						<BellIcon />
 						<Alert.Description>
 							<span>
-								Erinnerungen kommen nur, wenn „Training anzeigen“ im
-								<a href="/profile" class="underline underline-offset-4">Profil</a> eingeschaltet ist.
+								Erinnerungen kommen nur, wenn „Training“ unter
+								<a href="/profile/navigation" class="underline underline-offset-4">Profil → Navigation</a> eingeblendet ist.
 							</span>
 						</Alert.Description>
 					</Alert.Root>

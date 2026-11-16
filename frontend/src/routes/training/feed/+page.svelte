@@ -33,7 +33,7 @@
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 
 	// Wer hat trainiert -- alle Nutzer der App, die ihre Trainings oeffentlich
-	// machen (Profil), plus die eigenen. Lob heisst hier "Schulterklopfer".
+	// machen (feed/sichtbarkeit), plus die eigenen. Lob heisst hier "Schulterklopfer".
 	// Personen folgen (Push bei neuem Training): eigene Seite personen/ hinter
 	// dem Icon oben, dazu der Knopf am Beitrag.
 
@@ -56,14 +56,13 @@
 			<GlobeIcon class="size-4 shrink-0" />
 			<p class="min-w-0 flex-1">
 				Deine Trainings sind öffentlich – alle in der App sehen sie hier.
-				<a href="/profile" class="text-foreground underline underline-offset-2">Ändern</a>
+				<a href="/training/feed/sichtbarkeit" class="text-foreground underline underline-offset-2">Ändern</a>
 			</p>
 		{:else}
 			<LockIcon class="size-4 shrink-0" />
 			<p class="min-w-0 flex-1">
 				Deine Trainings sind privat.
-				<a href="/profile" class="text-foreground underline underline-offset-2">Im Profil</a>
-				kannst du sie im Feed zeigen.
+				<a href="/training/feed/sichtbarkeit" class="text-foreground underline underline-offset-2">Ändern</a>
 			</p>
 		{/if}
 		<Button

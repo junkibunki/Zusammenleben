@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { quickLinks } from '$lib/nav-links.svelte.js';
 
-	// Schnellleiste unten: bis zu drei Seiten, im Profil gewaehlt. Das Menue
+	// Schnellleiste unten: bis zu drei Seiten, unter Profil -> Navigation gewaehlt. Das Menue
 	// oben bleibt die vollstaendige Navigation. `sticky` statt `fixed`: die
 	// Leiste nimmt im Fluss Platz ein, keine Seite muss unten Raum freihalten.
 	// Die Satzpause des Trainings liegt `fixed` mit z-30 darueber. `mt-auto`

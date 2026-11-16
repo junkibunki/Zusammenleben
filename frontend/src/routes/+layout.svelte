@@ -23,7 +23,8 @@
 		!OPEN_PATHS.includes(page.url.pathname) &&
 			page.url.pathname !== '/training' &&
 			!page.url.pathname.startsWith('/training/') &&
-			!page.url.pathname.startsWith('/zusammen/')
+			!page.url.pathname.startsWith('/zusammen/') &&
+			!page.url.pathname.startsWith('/profile/')
 	);
 
 	// Nur die ID, nicht `auth.user`: der Record wird bei jedem Profil-Update neu

@@ -6,16 +6,8 @@
 	import BellIcon from '@lucide/svelte/icons/bell';
 	import BellOffIcon from '@lucide/svelte/icons/bell-off';
 	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
-	import {
-		auth,
-		avatarUrl,
-		updateProfile,
-		setShowTraining,
-		setTrainingPublic,
-		requestPasswordReset
-	} from '$lib/pocketbase.svelte.js';
-	import { setQuickNav } from '$lib/pocketbase.svelte.js';
-	import { navLinks, quickPaths, QUICK_MAX } from '$lib/nav-links.svelte.js';
+	import CompassIcon from '@lucide/svelte/icons/compass';
+	import { auth, avatarUrl, updateProfile, requestPasswordReset } from '$lib/pocketbase.svelte.js';
 	import { push, refreshPush, enablePush, disablePush, sendTestPush } from '$lib/push.svelte.js';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
@@ -23,79 +15,12 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { Label } from '$lib/components/ui/label/index.js';
-	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog/index.js';
 
 	// PocketBase-Default fuer Dateifelder; der Server antwortet sonst mit 400.
 	const MAX_BYTES = 5 * 1024 * 1024;
 	// mimeTypes des `avatar`-Feldes -- alles andere lehnt PocketBase ab.
 	const ALLOWED = ['image/jpeg', 'image/png', 'image/svg+xml', 'image/gif', 'image/webp'];
-
-	// "Training" im Menue (`users.show_training`). Sofort gespeichert; scheitert
-	// es, springt der Haken zurueck.
-	let showTraining = $state(Boolean(auth.user?.show_training));
-	let menuBusy = $state(false);
-	let menuError = $state('');
-
-	async function toggleTraining(value) {
-		menuBusy = true;
-		menuError = '';
-		try {
-			await setShowTraining(value);
-		} catch (err) {
-			showTraining = !value;
-			menuError = err?.message ?? 'Speichern fehlgeschlagen';
-		} finally {
-			menuBusy = false;
-		}
-	}
-
-	// Eigene Trainings im Feed (`users.training_public`), genauso sofort gespeichert.
-	let trainingPublic = $state(Boolean(auth.user?.training_public));
-
-	async function togglePublic(value) {
-		menuBusy = true;
-		menuError = '';
-		try {
-			await setTrainingPublic(value);
-		} catch (err) {
-			trainingPublic = !value;
-			menuError = err?.message ?? 'Speichern fehlgeschlagen';
-		} finally {
-			menuBusy = false;
-		}
-	}
-
-	// Schnellleiste unten (`users.quick_nav`), sofort gespeichert wie oben.
-	// `quick` kann Pfade enthalten, die gerade nicht im Menue stehen (Training
-	// ausgeschaltet) -- gezaehlt und gespeichert wird nur `chosen`.
-	const links = $derived(navLinks());
-	let quick = $state(quickPaths());
-	const chosen = $derived(
-		links
-			.map((l) => l.href)
-			.filter((href) => quick.includes(href))
-			.slice(0, QUICK_MAX)
-	);
-	let quickBusy = $state(false);
-	let quickError = $state('');
-
-	async function toggleQuick(href, value) {
-		const next = value ? [...chosen, href] : chosen.filter((p) => p !== href);
-		if (next.length > QUICK_MAX) return;
-		const before = quick;
-		quick = next;
-		quickBusy = true;
-		quickError = '';
-		try {
-			await setQuickNav(next);
-		} catch (err) {
-			quick = before;
-			quickError = err?.message ?? 'Speichern fehlgeschlagen';
-		} finally {
-			quickBusy = false;
-		}
-	}
 
 	let name = $state(auth.user?.name ?? '');
 	let picked = $state(null); // gewaehltes Foto, noch nicht gespeichert
@@ -397,86 +322,15 @@
 
 	<Card.Root>
 		<Card.Header>
-			<Card.Title>Menü</Card.Title>
-			<Card.Description>Zusätzliche Seiten, die nur in deinem Menü stehen.</Card.Description>
+			<Card.Title>Navigation</Card.Title>
+			<Card.Description>Seiten im Menü ein- und ausblenden, Schnellleiste unten wählen.</Card.Description>
 		</Card.Header>
 
-		<Card.Content class="flex flex-col gap-4">
-			<div class="flex min-h-11 items-center gap-3">
-				<Checkbox
-					id="show-training"
-					bind:checked={showTraining}
-					disabled={menuBusy}
-					onCheckedChange={toggleTraining}
-				/>
-				<Label for="show-training" class="flex-1 py-3">Training anzeigen</Label>
-			</div>
-			<p class="text-muted-foreground -mt-2 text-sm">
-				Dein eigener Trainingsplan mit Erinnerung an den Trainingstagen. Ausgeschaltet kommen auch
-				keine Erinnerungen.
-			</p>
-
-			<!-- Auch ohne Training im Menue erreichbar, solange der Feed noch an ist --
-			     sonst liesse er sich nicht mehr abschalten. -->
-			{#if showTraining || trainingPublic}
-				<div class="flex min-h-11 items-center gap-3">
-					<Checkbox
-						id="training-public"
-						bind:checked={trainingPublic}
-						disabled={menuBusy}
-						onCheckedChange={togglePublic}
-					/>
-					<Label for="training-public" class="flex-1 py-3">Trainings im Feed zeigen</Label>
-				</div>
-				<p class="text-muted-foreground -mt-2 text-sm">
-					Alle in der App sehen dann, wann du trainiert hast: Training, Dauer, Übungen mit allen
-					Sätzen und Gewichten und neue Bestwerte – keine Notizen. Gilt ab dem nächsten Eintrag; ausgeschaltet
-					verschwinden auch deine bisherigen Beiträge aus dem Feed.
-				</p>
-			{/if}
-
-			{#if menuError}
-				<Alert.Root variant="destructive">
-					<AlertCircleIcon />
-					<Alert.Description>{menuError}</Alert.Description>
-				</Alert.Root>
-			{/if}
-		</Card.Content>
-	</Card.Root>
-
-	<Card.Root>
-		<Card.Header>
-			<Card.Title>Schnellleiste</Card.Title>
-			<Card.Description>
-				Bis zu {QUICK_MAX} Seiten in der Leiste unten. Ohne Auswahl verschwindet sie; das Menü
-				oben enthält weiter alles.
-			</Card.Description>
-		</Card.Header>
-
-		<Card.Content class="flex flex-col gap-1">
-			{#each links as link (link.href)}
-				{@const on = chosen.includes(link.href)}
-				{@const id = `quick-${link.href.replaceAll('/', '') || 'start'}`}
-				<div class="flex min-h-11 items-center gap-3">
-					<Checkbox
-						{id}
-						bind:checked={() => on, (v) => toggleQuick(link.href, v)}
-						disabled={quickBusy || (!on && chosen.length >= QUICK_MAX)}
-					/>
-					<Label for={id} class="flex flex-1 items-center gap-2 py-3">
-						<link.icon class="text-muted-foreground size-4" />
-						{link.label}
-					</Label>
-				</div>
-			{/each}
-			<p class="text-muted-foreground text-sm">{chosen.length} von {QUICK_MAX} gewählt.</p>
-
-			{#if quickError}
-				<Alert.Root variant="destructive" class="mt-3">
-					<AlertCircleIcon />
-					<Alert.Description>{quickError}</Alert.Description>
-				</Alert.Root>
-			{/if}
+		<Card.Content>
+			<Button href="/profile/navigation" variant="outline" size="lg" class="h-11">
+				<CompassIcon class="size-4" />
+				Navigation anpassen
+			</Button>
 		</Card.Content>
 	</Card.Root>
 
