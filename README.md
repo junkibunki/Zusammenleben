@@ -11,7 +11,7 @@ Ein einziger Prozess (PocketBase) liefert API **und** Frontend auf demselben Por
 | **Liste** (`/`) | Einträge nach Kategorie („Wo einkaufen?“) gruppiert, abhaken, löschen, Kategorien einzeln einklappen. Jede Zeile zeigt, wer sie wann angelegt und wer gekauft hat. Die Detailseite (`/items/[id]`) bearbeitet Titel und Beschreibung (`note`). |
 | **Wo ist …** (`/gundula`) | Wo das Auto des Haushalts steht: „hier parken“ speichert den aktuellen Standort, die Karte (Leaflet + OpenStreetMap) zeigt ihn. Der Name des Autos kommt aus `households.car_name`. |
 | **Ausgaben** (`/ausgaben`) | Beträge auf ausgewählte Bewohner aufteilen (auf den Cent), auch Erstattungen als negative Beträge. Salden, wer wem was schuldet, Begleichen per Tipp. |
-| **Wünsch dir was** (`/wuensche`) | Geschenkewünsche. Die eigenen sieht man nach dem Speichern nie wieder – nur einen Zähler. |
+| **Wünsch dir was** (`/wuensche`) | Geschenkewünsche. Die eigenen sieht man nach dem Speichern nie wieder – nur einen Zähler. Gekauftes oder Verworfenes entfernen die anderen. |
 | **Ideen** (`/ideen`) | App-weiter Feed mit Erweiterungsvorschlägen; abhaken als „umgesetzt“ oder „abgelehnt“, liken (nicht die eigene Idee). Offene Ideen sortiert nach Likes. |
 | **Training** (`/training`) | Privater Trainingsplan: mehrere Trainings mit Übungen, Gewichte eintragen, das Gewicht vom letzten Mal daneben, Push-Erinnerung an gewählten Wochentagen. Steht nur im Menü, wenn im Profil „Training anzeigen“ an ist. Im Feed: Trainings der anderen, Schulterklopfer, Personen folgen (Push, sobald sie ein Training veröffentlichen). |
 | **Einstellungen** (`/einstellungen`) | Kategorien des Haushalts anlegen, umbenennen, sortieren, löschen; Name des Autos. Nur für Haupt-Mitglieder. |

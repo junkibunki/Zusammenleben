@@ -1,5 +1,6 @@
 <script>
 	import GiftIcon from '@lucide/svelte/icons/gift';
+	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 	import XIcon from '@lucide/svelte/icons/x';
 	import { auth, avatarUrl } from '$lib/pocketbase.svelte.js';
 	import { households, listMembers } from '$lib/households.svelte.js';
@@ -8,11 +9,13 @@
 		wishes,
 		syncWishes,
 		addWish,
+		removeWish,
 		wishErrorMessage,
 		WISH_MAX,
 		WISH_NOTE_MAX
 	} from '$lib/wishes.svelte.js';
 	import * as Alert from '$lib/components/ui/alert/index.js';
+	import * as AlertDialog from '$lib/components/ui/alert-dialog/index.js';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
@@ -113,6 +116,30 @@
 			userLabel(a.user).localeCompare(userLabel(b.user), 'de')
 		);
 	});
+
+	// Rueckfrage vor dem Entfernen: der Wunsch ist danach fuer alle weg.
+	let confirmOpen = $state(false);
+	let pending = $state(null);
+
+	function askRemove(wish) {
+		pending = wish;
+		confirmOpen = true;
+	}
+
+	function confirmRemove() {
+		const wish = pending;
+		// Selbst schliessen: `AlertDialog.Action` mit eigenem onclick schliesst
+		// nicht von allein (docs/pitfalls/designsystem.md). `pending` bleibt fuer
+		// die Ausblend-Animation stehen.
+		confirmOpen = false;
+		if (wish) removeWish(wish);
+	}
+
+	/** Anfang des Wunsches -- fuer die Knopfnamen, damit jede Zeile anders heisst. */
+	function shortText(wish) {
+		const text = wish.text.replace(/\s+/g, ' ').trim();
+		return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+	}
 
 	async function submit(e) {
 		e.preventDefault();
@@ -320,16 +347,27 @@
 							{@const ideaBy =
 								wish.author === me ? 'Deine Idee' : `Idee von ${userLabel(wish.expand?.author) || 'jemandem'}`}
 							{@const meta = [when, idea ? ideaBy : ''].filter(Boolean).join(' · ')}
-							<li class="px-3 py-2.5">
-								<p class="break-words">{wish.text}</p>
-								{#if wish.note}
-									<p class="text-muted-foreground mt-0.5 break-words whitespace-pre-line text-sm">
-										{wish.note}
-									</p>
-								{/if}
-								{#if meta}
-									<span class="text-muted-foreground block text-xs">{meta}</span>
-								{/if}
+							<li class="flex items-start gap-1 py-1 pr-1 pl-3">
+								<div class="min-w-0 flex-1 py-1.5">
+									<p class="break-words">{wish.text}</p>
+									{#if wish.note}
+										<p class="text-muted-foreground mt-0.5 break-words whitespace-pre-line text-sm">
+											{wish.note}
+										</p>
+									{/if}
+									{#if meta}
+										<span class="text-muted-foreground block text-xs">{meta}</span>
+									{/if}
+								</div>
+								<Button
+									variant="ghost"
+									size="icon"
+									class="text-muted-foreground size-11 shrink-0"
+									aria-label={`„${shortText(wish)}“ entfernen`}
+									onclick={() => askRemove(wish)}
+								>
+									<Trash2Icon class="size-4" />
+								</Button>
 							</li>
 						{/each}
 					</ul>
@@ -338,3 +376,26 @@
 		</div>
 	{/if}
 </main>
+
+<AlertDialog.Root bind:open={confirmOpen}>
+	<AlertDialog.Content>
+		<AlertDialog.Header>
+			<AlertDialog.Title>Wunsch entfernen?</AlertDialog.Title>
+			<AlertDialog.Description>
+				Gekauft oder wird nicht gekauft — der Wunsch verschwindet für alle.
+			</AlertDialog.Description>
+		</AlertDialog.Header>
+
+		{#if pending}
+			<p class="text-muted-foreground line-clamp-4 text-xs whitespace-pre-line">{pending.text}</p>
+		{/if}
+
+		<AlertDialog.Footer>
+			<AlertDialog.Cancel class="h-11">Abbrechen</AlertDialog.Cancel>
+			<AlertDialog.Action variant="outline" class="h-11" onclick={confirmRemove}>
+				Kaufe ich nicht
+			</AlertDialog.Action>
+			<AlertDialog.Action class="h-11" onclick={confirmRemove}>Gekauft</AlertDialog.Action>
+		</AlertDialog.Footer>
+	</AlertDialog.Content>
+</AlertDialog.Root>

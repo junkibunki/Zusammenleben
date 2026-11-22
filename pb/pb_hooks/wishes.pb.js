@@ -56,6 +56,11 @@ onRecordCreateRequest((e) => {
 	// dass jemand eine hat. Eine Idee fuer X dagegen mit allem bei X -- das
 	// sieht ihr Autor ohnehin. Der Unique-Index (`household`, `wisher`,
 	// `author`, `text_norm`) haelt nur den ersten Fall gegen Gleichzeitigkeit.
+	//
+	// Entfernte Wuensche (Migration 1791118800): beim eigenen Wunsch zaehlen sie
+	// mit -- ginge „Buch" auf einmal wieder durch, wuesste der Wuenschende, dass
+	// es gekauft wurde. Bei einer Idee nicht: der Autor saehe sonst eine Meldung
+	// ueber etwas, das nicht mehr auf der Liste steht.
 	const household = e.record.getString('household');
 	if (wisher && norm) {
 		let existing = null;
@@ -68,7 +73,7 @@ onRecordCreateRequest((e) => {
 					)
 				: e.app.findFirstRecordByFilter(
 						'wishes',
-						'household = {:household} && wisher = {:wisher} && text_norm = {:norm}',
+						'household = {:household} && wisher = {:wisher} && text_norm = {:norm} && removed = false',
 						{ household: household, wisher: wisher, norm: norm }
 					);
 		} catch (err) {
@@ -118,6 +123,8 @@ routerAdd(
 		//
 		// `author` muss mit: Ideen, die andere fuer mich notiert haben, stehen
 		// ebenfalls auf `wisher = ich` -- mitgezaehlt verriete die Zahl sie.
+		// Entfernte (gekaufte) Wuensche zaehlen dagegen bewusst mit: saenke die
+		// Zahl, waere die Ueberraschung weg (Migration 1791118800).
 		const household = e.request.url.query().get('household');
 		if (!household) throw new BadRequestError('household fehlt');
 		const count = e.app.countRecords(

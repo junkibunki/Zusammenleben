@@ -59,7 +59,7 @@ export function syncWishes(householdId) {
 	const filter = pb.filter('household = {:h}', { h: householdId });
 
 	pb.collection(COLLECTION)
-		.getFullList({ sort: '-created', expand: EXPAND, filter })
+		.getFullList({ sort: '-created', expand: EXPAND, filter: `${filter} && removed = false` })
 		.then((records) => {
 			if (cancelled) return;
 			wishes.items = records;
@@ -88,6 +88,8 @@ export function syncWishes(householdId) {
 
 	// Das expand gehoert als drittes Argument dazu, sonst fehlt der Name genau
 	// bei den Wuenschen, die ueber Realtime hereinkommen.
+	// Hier *ohne* `removed = false` im Filter: das Entfernen ist ein Update auf
+	// `removed = true`, und genau das muss ankommen.
 	pb.collection(COLLECTION).subscribe(
 		'*',
 		(e) => {
@@ -95,7 +97,9 @@ export function syncWishes(householdId) {
 			const items = wishes.items;
 			const idx = items.findIndex((x) => x.id === e.record.id);
 
-			if (e.action === 'create') {
+			if (e.record.removed) {
+				if (idx > -1) items.splice(idx, 1);
+			} else if (e.action === 'create') {
 				if (idx === -1) items.unshift(e.record); // neuste zuerst
 				else items[idx] = e.record;
 			} else if (e.action === 'update') {
@@ -158,6 +162,40 @@ export async function addWish(text, note = '', forUser = '') {
 	}
 
 	return record;
+}
+
+/**
+ * Wunsch von der Liste nehmen (gekauft oder wird nicht gekauft). Kein Loeschen,
+ * sondern `removed = true` -- sonst saenke der Zaehler des Wuenschenden und
+ * verriete den Kauf (Migration 1791118800). Optimistisch: die Zeile
+ * verschwindet sofort und kommt bei einem Fehler an ihren Platz zurueck; der
+ * Fehler landet in `wishes.error`. Das Realtime-Event fuer denselben Record
+ * findet danach nichts mehr und tut nichts.
+ */
+export async function removeWish(wish) {
+	const idx = wishes.items.findIndex((x) => x.id === wish.id);
+	if (idx === -1) return;
+	const [removed] = wishes.items.splice(idx, 1);
+	try {
+		await pb.collection(COLLECTION).update(wish.id, { removed: true });
+	} catch (err) {
+		// Inzwischen den Haushalt gewechselt: dann gehoert die Zeile nicht mehr
+		// hierher. `loadedFor` allein genuegt nicht -- es springt erst um, wenn
+		// der neue Haushalt fertig geladen ist.
+		if (
+			removed.household === loadedFor &&
+			removed.household === households.activeId &&
+			!wishes.items.some((x) => x.id === removed.id)
+		) {
+			wishes.items.splice(Math.min(idx, wishes.items.length), 0, removed);
+		}
+		// 404 ist auch die Antwort, wenn die UpdateRule abweist (z. B. Mitgliedschaft
+		// abgelaufen) -- das englische SDK-„not found" hilft dann niemandem.
+		wishes.error =
+			err?.status === 404
+				? 'Entfernen nicht möglich – vielleicht bist du kein Mitglied mehr. Seite neu laden.'
+				: (err?.message ?? 'Entfernen fehlgeschlagen');
+	}
 }
 
 /**
