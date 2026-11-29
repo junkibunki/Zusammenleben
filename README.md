@@ -479,6 +479,43 @@ Testvektor aus dem RFC.
 
 ---
 
+## Claude (MCP)
+
+Unter `/api/mcp` stellt die App einen MCP-Server bereit (Transport „Streamable HTTP“).
+Damit kann Claude Artikel auf den Zettel setzen, Sätze eintragen, Gundula parken und
+über generische Tools alles andere lesen und ändern, was die angemeldete Person auch in
+der App darf. Jeder Aufruf läuft intern über die normale REST-API mit dem Token der
+Person, also mit denselben API-Rules und Hooks (Push, Prüfungen, Feed).
+
+**Token besorgen.** Ein normales Login-Token läuft nach ein paar Tagen ab. Für Claude
+eignet sich ein langlebiges Token, das ein Superuser im Admin-UI erzeugt: `users` →
+Datensatz öffnen → Menü „…“ → *Impersonate* → Laufzeit wählen (z.B. ein Jahr). Per API
+geht es auch: `POST /api/collections/users/impersonate/<user-id>` mit `{"duration": 31536000}`
+und Superuser-Token. Ändert die Person ihr Passwort, wird das Token ungültig.
+
+**In Claude Code eintragen:**
+
+```bash
+claude mcp add --transport http einkauf https://gruenerfreund.de/api/mcp \
+  --header "Authorization: Bearer <TOKEN>"
+```
+
+Claude Desktop kann Remote-Server mit festem Header nur über eine Brücke
+(`npx mcp-remote https://gruenerfreund.de/api/mcp --header "Authorization: Bearer <TOKEN>"`).
+claude.ai im Browser und die Handy-App verlangen OAuth, das dieser Server nicht anbietet.
+
+Ist das Token abgelaufen oder ungültig, antwortet der Server mit `401`; Claude Code
+versucht dann eine OAuth-Anmeldung und meldet einen verwirrenden Fehler. Abhilfe ist
+ein neues Token.
+
+Nicht erreichbar sind bewusst: Änderungen an `users` (Name, E-Mail, Menü-Einstellungen),
+Push-Abos und die Sonderrouten (Gäste einladen, Training kopieren).
+
+Die Route ruft die eigene API über `http://127.0.0.1:8090` auf. Lauscht PocketBase
+woanders, die Umgebungsvariable `MCP_API_URL` setzen (z.B. in der systemd-Unit).
+
+---
+
 ## Frontend-Aufbau
 
 ```

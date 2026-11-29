@@ -162,7 +162,9 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 │   │                              # Satzpause-Push per sleep-Prozess),
 │   │                              # training-share.pb.js (Kopier-Route fuer
 │   │                              # freigegebene Trainings), together.pb.js
-│   │                              # (Schreibrechte + Push), webpush.js
+│   │                              # (Schreibrechte + Push), mcp.pb.js +
+│   │                              # mcp-lib.js (MCP-Server /api/mcp, ruft die
+│   │                              # eigene REST-API mit dem Token auf), webpush.js
 │   │                              # GENERIERT
 │   ├── pb_data/                   # gitignored, die SQLite-DB
 │   └── pb_public/                 # gitignored, Build-Output
