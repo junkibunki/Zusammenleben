@@ -48,6 +48,17 @@ export function isNetworkError(err) {
 	return err?.status === 0 && !err?.isAbort;
 }
 
+// Ohne Netz haengt ein fetch bei "einem Balken" minutenlang -- und nach dem
+// Aufwachen des Handys oft fuer immer. Danach gilt das Laden als gescheitert.
+export const LOAD_TIMEOUT_MS = 20000;
+
+/** Bricht einen Request nach `ms` ab. Braucht `requestKey: null`, sonst ersetzt das SDK das Signal. */
+export function timeoutSignal(ms) {
+	const controller = new AbortController();
+	setTimeout(() => controller.abort(), ms);
+	return controller.signal;
+}
+
 /** Text fuer das, was offline nicht geht (alles ausser dem Zettel selbst). */
 export const OFFLINE_MESSAGE = 'Keine Verbindung. Das geht erst wieder mit Netz.';
 
@@ -92,14 +103,17 @@ export function reportNetworkOk() {
 	network.reachable = true;
 }
 
+/** Wieder online: alles neu starten, ohne den Wiederholungs-Timer abzuwarten. */
+export function comeOnline() {
+	network.online = true;
+	retryDelay = RETRY_MIN_MS;
+	clearTimeout(retryTimer);
+	retryTimer = null;
+	network.reconnects++;
+}
+
 if (typeof window !== 'undefined') {
-	window.addEventListener('online', () => {
-		network.online = true;
-		retryDelay = RETRY_MIN_MS;
-		clearTimeout(retryTimer);
-		retryTimer = null;
-		network.reconnects++;
-	});
+	window.addEventListener('online', comeOnline);
 	window.addEventListener('offline', () => {
 		network.online = false;
 		network.reachable = false;

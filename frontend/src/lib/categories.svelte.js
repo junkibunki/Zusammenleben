@@ -1,10 +1,12 @@
-import { pb } from './pocketbase.svelte.js';
+import { pb, onResync } from './pocketbase.svelte.js';
 import {
 	readCache,
 	writeCache,
 	isNetworkError,
 	reportNetworkOk,
-	reportNetworkTrouble
+	reportNetworkTrouble,
+	timeoutSignal,
+	LOAD_TIMEOUT_MS
 } from './offline.svelte.js';
 
 // Kategorien ("Wo einkaufen?") des aktiven Haushalts (Migration 1789477200).
@@ -72,25 +74,43 @@ export function syncCategories(householdId) {
 	// Nie synchron aus dem $effect aufrufen: liest `categories.list`.
 	const persist = () => writeCache(cacheKey(householdId), $state.snapshot(categories.list));
 
-	pb.collection('categories')
-		.getFullList({ filter })
-		.then((records) => {
-			if (cancelled) return;
-			reportNetworkOk();
-			categories.list = records;
-			categories.loading = false;
-			loadedFor = householdId;
-			persist();
-		})
-		.catch((err) => {
-			if (cancelled) return;
-			if (isNetworkError(err)) reportNetworkTrouble();
-			// Offline mit gespeichertem Stand: der steht schon da.
-			if (!(isNetworkError(err) && loadedFor === householdId)) {
-				categories.error = err?.message ?? 'Kategorien konnten nicht geladen werden.';
-			}
-			categories.loading = false;
-		});
+	// Mehrere Laden koennen sich ueberholen, siehe syncItems().
+	let started = 0;
+	let applied = 0;
+	const load = () => {
+		// Inzwischen abgelaufen: als Gast kaeme eine leere Liste.
+		if (!pb.authStore.isValid) return Promise.resolve(false);
+		const run = ++started;
+		return pb
+			.collection('categories')
+			.getFullList({ filter, requestKey: null, signal: timeoutSignal(LOAD_TIMEOUT_MS) })
+			.then((records) => {
+				if (cancelled) return false;
+				if (run < applied) return true;
+				applied = run;
+				reportNetworkOk();
+				categories.list = records;
+				categories.loading = false;
+				loadedFor = householdId;
+				persist();
+				return true;
+			})
+			.catch((err) => {
+				if (cancelled) return false;
+				if (run < applied) return true;
+				const offline = isNetworkError(err) || err?.isAbort;
+				if (offline) reportNetworkTrouble();
+				// Offline mit gespeichertem Stand: der steht schon da.
+				if (!(offline && loadedFor === householdId)) {
+					categories.error = err?.message ?? 'Kategorien konnten nicht geladen werden.';
+				}
+				categories.loading = false;
+				return false;
+			});
+	};
+
+	load();
+	const offResync = onResync(load);
 
 	pb.collection('categories').subscribe(
 		'*',
@@ -115,6 +135,7 @@ export function syncCategories(householdId) {
 
 	return () => {
 		cancelled = true;
+		offResync();
 		pb.collection('categories').unsubscribe('*').catch(() => {});
 	};
 }

@@ -1,4 +1,4 @@
-import { pb } from './pocketbase.svelte.js';
+import { pb, onResync } from './pocketbase.svelte.js';
 import { maybeFly } from './easteregg.svelte.js';
 import { households } from './households.svelte.js';
 import {
@@ -8,6 +8,8 @@ import {
 	network,
 	reportNetworkOk,
 	reportNetworkTrouble,
+	timeoutSignal,
+	LOAD_TIMEOUT_MS,
 	OFFLINE_MESSAGE
 } from './offline.svelte.js';
 
@@ -70,7 +72,9 @@ export const store = $state({
 	loading: true,
 	error: null,
 	// Abhak-Aenderungen, die offline gemacht wurden und noch nicht beim Server sind.
-	pending: 0
+	pending: 0,
+	// Wann die Liste zuletzt komplett vom Server kam (ISO), leer = nie.
+	syncedAt: ''
 });
 
 // Bewusst *kein* $state: syncItems() laeuft in einem $effect, und jeder reaktive
@@ -80,9 +84,14 @@ export const store = $state({
 // dem Offline-Stand); leer, solange dort keine steht.
 let loadedFor = '';
 
+// Meldung des letzten gescheiterten Ladens: nur die raeumt ein gegluecktes weg.
+let loadError = null;
+const NO_DATA = 'Keine Verbindung, und auf diesem Gerät ist noch kein Stand gespeichert.';
+
 // --- Offline-Stand -----------------------------------------------------------
 
 const itemsKey = (householdId) => `items.${householdId}`;
+const syncedKey = (householdId) => `synced.${householdId}`;
 
 /** Die Liste des aktuellen Haushalts fuer offline merken. Nie synchron aus einem $effect. */
 function persist() {
@@ -271,12 +280,6 @@ let retryDelay = 5000;
 // Ohne Netz haengt ein fetch bei "einem Balken" minutenlang; danach gilt der
 // Request als gescheitert und wird spaeter wiederholt.
 const SEND_TIMEOUT_MS = 15000;
-
-function timeoutSignal(ms) {
-	const controller = new AbortController();
-	setTimeout(() => controller.abort(), ms);
-	return controller.signal;
-}
 
 /** Abbruch (eigener Timeout), Netz weg, 5xx, 429: spaeter nochmal. */
 function transient(err) {
@@ -500,8 +503,6 @@ export function syncItems(householdId) {
 	store.error = null;
 	const pending = readPending();
 	store.pending = countOwn(pending);
-	// Kein $state, also keine Abhaengigkeit des aufrufenden $effect.
-	const sentBefore = sentSeq;
 
 	// Nur beim ersten Laden "Lade …" zeigen: beim Zurueckkehren von einer anderen
 	// Seite stehen die Eintraege noch da und wuerden sonst kurz nach unten springen.
@@ -510,6 +511,7 @@ export function syncItems(householdId) {
 		const cached = readCache(itemsKey(householdId));
 		store.items = Array.isArray(cached) ? cached.map((r) => withPending(r, pending)) : [];
 		loadedFor = Array.isArray(cached) ? householdId : '';
+		store.syncedAt = (loadedFor && readCache(syncedKey(householdId))) || '';
 	}
 	store.loading = loadedFor !== householdId;
 
@@ -518,78 +520,110 @@ export function syncItems(householdId) {
 	// liefert eine leere Liste -- die ueberschriebe sonst den Offline-Stand.
 	if (!pb.authStore.isValid) {
 		store.loading = false;
-		if (loadedFor !== householdId) {
-			store.error = 'Keine Verbindung, und auf diesem Gerät ist noch kein Stand gespeichert.';
-		}
+		if (loadedFor !== householdId) store.error = NO_DATA;
 		return () => {};
 	}
 
 	const filter = pb.filter('household = {:h}', { h: householdId });
 
-	pb.collection('items')
-		.getFullList({ sort: 'created', expand: EXPAND, filter })
-		.then((loaded) => {
-			if (cancelled) return;
-			reportNetworkOk();
-			// Was sich waehrend des Ladens geaendert hat, ist neuer als diese Antwort:
-			// geaendert ersetzt, geloescht faellt raus, neu angelegt kommt dazu.
-			const fresh = (id) => {
-				const s = sent.get(id);
-				return s && s.seq > sentBefore ? s : null;
-			};
-			const records = loaded
-				.filter((r) => fresh(r.id)?.record !== null)
-				.map((r) => fresh(r.id)?.record ?? r);
-			for (const [id, s] of sent) {
-				if (s.seq <= sentBefore || !s.record || s.record.household !== householdId) continue;
-				if (!records.some((r) => r.id === id)) records.push(s.record);
-			}
-			// Ausstehendes gegen den Server abgleichen. Kennt er einen offline
-			// angelegten Eintrag schon, ist das Anlegen erledigt. Beim Haken wird
-			// verworfen, was der Server schon so hat, ein Hin-und-zurueck-Tippen
-			// (Ziel = Ausgangsstand) und was aelter als einen Tag ist: das soll eine
-			// Aenderung anderer nicht ueberschreiben. Sonst gewinnt die eigene
-			// Aenderung -- wer im Laden abhakt, weiss es am besten. Bewusst kein
-			// Vergleich mit `updated`: das aendert sich auch bei Name oder Notiz.
-			const queue = readPending();
-			for (const r of records) {
-				const entry = queue[r.id];
-				if (!entry) continue;
-				if (entry.create) stripPending(r.id, ['create']);
-				// Nicht waehrend eines Sendens: ein haengender aelterer Tipp kann noch
-				// ankommen, und der neuere waere dann schon gestrichen.
-				if (hasDone(entry) && !running && (entry.done === r.done || doneStale(entry))) {
-					stripPending(r.id, ['done', 'base', 'doneAt']);
+	// Es koennen mehrere Laden gleichzeitig laufen (Abgleich, waehrend das erste
+	// noch haengt); eine Antwort, die eine neuere ueberholt hat, faellt weg.
+	let started = 0;
+	let applied = 0;
+
+	// Laeuft auch synchron aus dem $effect: vor dem ersten `then` nichts Reaktives
+	// lesen. Liefert, ob der Stand jetzt vom Server ist.
+	const load = () => {
+		// Inzwischen abgelaufen: als Gast kaeme eine leere Liste (siehe oben).
+		if (!pb.authStore.isValid) return Promise.resolve(false);
+		const run = ++started;
+		const sentBefore = sentSeq;
+		return pb
+			.collection('items')
+			.getFullList({
+				sort: 'created',
+				expand: EXPAND,
+				filter,
+				requestKey: null,
+				signal: timeoutSignal(LOAD_TIMEOUT_MS)
+			})
+			.then((loaded) => {
+				if (cancelled) return false;
+				if (run < applied) return true;
+				applied = run;
+				reportNetworkOk();
+				// Was sich waehrend des Ladens geaendert hat, ist neuer als diese Antwort:
+				// geaendert ersetzt, geloescht faellt raus, neu angelegt kommt dazu.
+				const fresh = (id) => {
+					const s = sent.get(id);
+					return s && s.seq > sentBefore ? s : null;
+				};
+				const records = loaded
+					.filter((r) => fresh(r.id)?.record !== null)
+					.map((r) => fresh(r.id)?.record ?? r);
+				for (const [id, s] of sent) {
+					if (s.seq <= sentBefore || !s.record || s.record.household !== householdId) continue;
+					if (!records.some((r) => r.id === id)) records.push(s.record);
 				}
-			}
-			const me = pb.authStore.record?.id;
-			const left = readPending();
-			const own = (id) => left[id]?.user === me;
-			const list = records.filter((r) => !(own(r.id) && left[r.id].del)).map((r) => withPending(r, left));
-			// Offline Angelegtes, das der Server noch nicht kennt, bleibt stehen.
-			for (const [id, entry] of Object.entries(left)) {
-				if (!own(id) || !entry.create || entry.del || entry.create.household !== householdId) continue;
-				if (!list.some((r) => r.id === id)) list.push(localRecord(id, entry));
-			}
-			store.items = list;
-			store.loading = false;
-			loadedFor = householdId;
-			persist();
-			flushPending();
-		})
-		.catch((err) => {
-			if (cancelled) return;
-			if (isNetworkError(err)) {
-				reportNetworkTrouble();
-				// Mit Offline-Stand steht die Liste schon da; den Hinweis zeigt die Seite.
-				if (loadedFor !== householdId) {
-					store.error = 'Keine Verbindung, und auf diesem Gerät ist noch kein Stand gespeichert.';
+				// Ausstehendes gegen den Server abgleichen. Kennt er einen offline
+				// angelegten Eintrag schon, ist das Anlegen erledigt. Beim Haken wird
+				// verworfen, was der Server schon so hat, ein Hin-und-zurueck-Tippen
+				// (Ziel = Ausgangsstand) und was aelter als einen Tag ist: das soll eine
+				// Aenderung anderer nicht ueberschreiben. Sonst gewinnt die eigene
+				// Aenderung -- wer im Laden abhakt, weiss es am besten. Bewusst kein
+				// Vergleich mit `updated`: das aendert sich auch bei Name oder Notiz.
+				const queue = readPending();
+				for (const r of records) {
+					const entry = queue[r.id];
+					if (!entry) continue;
+					if (entry.create) stripPending(r.id, ['create']);
+					// Nicht waehrend eines Sendens: ein haengender aelterer Tipp kann noch
+					// ankommen, und der neuere waere dann schon gestrichen.
+					if (hasDone(entry) && !running && (entry.done === r.done || doneStale(entry))) {
+						stripPending(r.id, ['done', 'base', 'doneAt']);
+					}
 				}
-			} else {
-				store.error = err?.message ?? 'Laden fehlgeschlagen';
-			}
-			store.loading = false;
-		});
+				const me = pb.authStore.record?.id;
+				const left = readPending();
+				const own = (id) => left[id]?.user === me;
+				const list = records.filter((r) => !(own(r.id) && left[r.id].del)).map((r) => withPending(r, left));
+				// Offline Angelegtes, das der Server noch nicht kennt, bleibt stehen.
+				for (const [id, entry] of Object.entries(left)) {
+					if (!own(id) || !entry.create || entry.del || entry.create.household !== householdId) continue;
+					if (!list.some((r) => r.id === id)) list.push(localRecord(id, entry));
+				}
+				store.items = list;
+				store.loading = false;
+				loadedFor = householdId;
+				store.syncedAt = new Date().toISOString();
+				if (loadError && store.error === loadError) store.error = null;
+				loadError = null;
+				persist();
+				writeCache(syncedKey(householdId), store.syncedAt);
+				flushPending();
+				return true;
+			})
+			.catch((err) => {
+				if (cancelled) return false;
+				// Eine neuere Antwort ist schon da: dieses Scheitern sagt nichts mehr.
+				if (run < applied) return true;
+				if (isNetworkError(err) || err?.isAbort) {
+					reportNetworkTrouble();
+					// Mit Offline-Stand steht die Liste schon da; den Hinweis zeigt die Seite.
+					if (loadedFor !== householdId) store.error = loadError = NO_DATA;
+				} else {
+					store.error = loadError = err?.message ?? 'Laden fehlgeschlagen';
+				}
+				store.loading = false;
+				return false;
+			});
+	};
+
+	load();
+	const offResync = onResync(() => {
+		flushPending();
+		return load();
+	});
 
 	// Der Filter spart die Events der anderen Haushalte, in denen man Gast ist;
 	// die Pruefung im Callback haelt, falls ein Event trotzdem durchkommt.
@@ -630,6 +664,7 @@ export function syncItems(householdId) {
 
 	return () => {
 		cancelled = true;
+		offResync();
 		pb.collection('items').unsubscribe('*').catch(() => {});
 	};
 }

@@ -1,5 +1,12 @@
-import { pb } from './pocketbase.svelte.js';
+import { pb, onResync } from './pocketbase.svelte.js';
 import { households } from './households.svelte.js';
+import {
+	isNetworkError,
+	reportNetworkOk,
+	reportNetworkTrouble,
+	timeoutSignal,
+	LOAD_TIMEOUT_MS
+} from './offline.svelte.js';
 
 // Gemeinsame Ausgaben. Collection aus Migration 1788958800.
 const COLLECTION = 'expenses';
@@ -28,7 +35,9 @@ export const MEMBERS_MAX = 50;
 export const expenses = $state({
 	items: [],
 	loading: true,
-	error: null
+	error: null,
+	// Wann die Liste zuletzt komplett vom Server kam (ISO), leer = nie.
+	syncedAt: ''
 });
 
 // Bewusst *kein* $state: syncExpenses() laeuft in einem $effect, und ein
@@ -36,6 +45,15 @@ export const expenses = $state({
 // Ladevorgang anschliessend schreibt -- Endlosschleife (CLAUDE.md).
 // Haelt den Haushalt, dessen Ausgaben zuletzt geladen wurden.
 let loadedFor = '';
+
+const LOAD_ERROR = 'Die Ausgaben konnten nicht geladen werden.';
+
+// Zaehlt jede Aenderung an der Liste. Kam waehrend eines Ladens eine dazu, kann
+// dessen Antwort aelter sein -- ein gerade eingetragener Betrag fehlte dann in den
+// Salden. Sie wird verworfen und neu geladen.
+let changes = 0;
+// Hier geloescht, beim Server vielleicht noch nicht: nicht wieder einblenden.
+const deleting = new Set();
 
 /**
  * Laedt die Ausgaben (neuste zuerst) und haengt die Realtime-Subscription an.
@@ -46,25 +64,70 @@ export function syncExpenses(householdId) {
 	// Nur beim ersten Laden "Lade …": beim Zurueckkehren steht die Liste noch da.
 	// Nach einem Wechsel des Haushalts gehoert sie nicht mehr hierher -- und
 	// zaehlte sonst bis zum Laden in fremden Salden mit.
-	if (loadedFor !== householdId) expenses.items = [];
+	// Eine Meldung bleibt beim Neustart (`network.reconnects`) stehen: sie kann
+	// sagen, dass ein Betrag nicht gespeichert ist.
+	if (loadedFor !== householdId) {
+		expenses.items = [];
+		expenses.syncedAt = '';
+		expenses.error = null;
+	}
 	expenses.loading = loadedFor !== householdId;
-	expenses.error = null;
+
+	// Abgelaufenes Token, offline weiter angemeldet (pocketbase.svelte.js): nichts
+	// zu laden, aber auch nicht ewig "Lade …".
+	if (!pb.authStore.isValid) {
+		if (loadedFor !== householdId) expenses.error = LOAD_ERROR;
+		expenses.loading = false;
+		return () => {};
+	}
+
 	const filter = pb.filter('household = {:h}', { h: householdId });
 
-	pb.collection(COLLECTION)
-		.getFullList({ sort: '-created', expand: EXPAND, filter })
-		.then((records) => {
-			if (cancelled) return;
-			expenses.items = records;
-			expenses.loading = false;
-			loadedFor = householdId;
-		})
-		.catch(() => {
-			if (cancelled) return;
-			// PocketBase antwortet englisch und ohne Bezug zur Seite.
-			expenses.error = 'Die Ausgaben konnten nicht geladen werden.';
-			expenses.loading = false;
-		});
+	// Mehrere Laden koennen sich ueberholen, siehe syncItems().
+	let started = 0;
+	let applied = 0;
+	const load = () => {
+		// Abgelaufenes Token: als Gast kaeme eine leere Liste, alle Salden waeren 0.
+		if (!pb.authStore.isValid) return Promise.resolve(false);
+		const run = ++started;
+		const before = changes;
+		return pb
+			.collection(COLLECTION)
+			.getFullList({
+				sort: '-created',
+				expand: EXPAND,
+				filter,
+				requestKey: null,
+				signal: timeoutSignal(LOAD_TIMEOUT_MS)
+			})
+			.then((records) => {
+				if (cancelled) return false;
+				if (run < applied) return true;
+				if (before !== changes) return load();
+				applied = run;
+				reportNetworkOk();
+				expenses.items = records.filter((r) => !deleting.has(r.id));
+				expenses.loading = false;
+				expenses.syncedAt = new Date().toISOString();
+				if (expenses.error === LOAD_ERROR) expenses.error = null;
+				loadedFor = householdId;
+				return true;
+			})
+			.catch((err) => {
+				if (cancelled) return false;
+				if (run < applied) return true;
+				const offline = isNetworkError(err) || err?.isAbort;
+				if (offline) reportNetworkTrouble();
+				// Offline mit geladener Liste: die steht noch da, SyncStatus zeigt ihr Alter.
+				// Sonst eigener Text: PocketBase antwortet englisch und ohne Bezug zur Seite.
+				if (!(offline && loadedFor === householdId)) expenses.error = LOAD_ERROR;
+				expenses.loading = false;
+				return false;
+			});
+	};
+
+	load();
+	const offResync = onResync(load);
 
 	// Das expand gehoert als drittes Argument dazu, sonst fehlen die Namen
 	// genau bei den Eintraegen, die ueber Realtime hereinkommen.
@@ -72,6 +135,7 @@ export function syncExpenses(householdId) {
 		'*',
 		(e) => {
 			if (e.record.household !== householdId) return;
+			changes++;
 			const items = expenses.items;
 			const idx = items.findIndex((x) => x.id === e.record.id);
 
@@ -87,11 +151,15 @@ export function syncExpenses(householdId) {
 			}
 		},
 		{ expand: EXPAND, filter }
-	);
+	)
+		// Offline scheitert der Verbindungsaufbau; neu angemeldet wird ueber
+		// `network.reconnects` (ausgaben/+page.svelte).
+		.catch(reportNetworkTrouble);
 
 	return () => {
 		cancelled = true;
-		pb.collection(COLLECTION).unsubscribe('*');
+		offResync();
+		pb.collection(COLLECTION).unsubscribe('*').catch(() => {});
 	};
 }
 
@@ -210,7 +278,14 @@ export async function addExpense({ id, title, amountCents, paidBy, sharedWith })
 
 	// Der Server schickt denselben Record gleich noch einmal ueber die
 	// Subscription -- ohne diesen Check stuende er doppelt in der Liste.
-	if (!expenses.items.some((x) => x.id === record.id)) expenses.items.unshift(record);
+	changes++;
+	// Nach einem Wechsel des Haushalts gehoert er nicht in dessen Liste und Salden.
+	if (
+		record.household === households.activeId &&
+		!expenses.items.some((x) => x.id === record.id)
+	) {
+		expenses.items.unshift(record);
+	}
 
 	return { record, mismatch };
 }
@@ -266,11 +341,11 @@ export async function settleDebt({ id, from, to, cents, toName, otherName }) {
 
 /** Ausgabe loeschen. Optimistisch, mit Rollback bei einem Fehler. */
 export async function deleteExpense(expense) {
-	const items = expenses.items;
-	const idx = items.findIndex((x) => x.id === expense.id);
+	const idx = expenses.items.findIndex((x) => x.id === expense.id);
 	if (idx === -1) return;
 
-	const [removed] = items.splice(idx, 1);
+	const [removed] = expenses.items.splice(idx, 1);
+	deleting.add(expense.id);
 	try {
 		await pb.collection(COLLECTION).delete(expense.id);
 	} catch (err) {
@@ -294,8 +369,16 @@ export async function deleteExpense(expense) {
 		// und hier ein Realtime-Event fuer denselben Record, steht er schon wieder
 		// in der Liste. Ohne den Check zweimal -- und dann zaehlt
 		// `computeSettlement` das Geld doppelt.
-		if (!items.some((x) => x.id === removed.id)) items.splice(idx, 0, removed);
+		// `expenses.items` neu lesen: ein Abgleich kann die Liste ersetzt haben.
+		const items = expenses.items;
+		// Nach einem Wechsel des Haushalts gehoert sie nicht in dessen Salden.
+		if (removed.household === households.activeId && !items.some((x) => x.id === removed.id)) {
+			items.splice(idx, 0, removed);
+		}
 		expenses.error = 'Die Ausgabe konnte nicht gelöscht werden.';
+	} finally {
+		deleting.delete(expense.id);
+		changes++;
 	}
 }
 

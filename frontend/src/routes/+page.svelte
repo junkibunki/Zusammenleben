@@ -30,6 +30,7 @@
 	import { learn, memoryKey } from '$lib/memory.js';
 	import { enter, leave, reducedMotion } from '$lib/motion.js';
 	import { swipe } from '$lib/swipe.js';
+	import SyncStatus from '$lib/SyncStatus.svelte';
 
 	// Nach dem eigenen Abhaken bleibt die Zeile kurz in ihrer bisherigen Liste
 	// stehen und wird dort durchgestrichen (bzw. der Strich verschwindet), erst
@@ -314,15 +315,14 @@
 	</div>
 {/if}
 
-<!-- Offline oder Server nicht erreichbar: die Liste ist der zuletzt geladene
-     Stand, Aenderungen warten aufs Netz. Online kein Hinweis -- jede Aenderung
+<!-- Offline oder Server nicht erreichbar: Aenderungen warten aufs Netz (wie alt
+     der Stand ist, sagt SyncStatus). Online kein Hinweis -- jede Aenderung
      steht dort kurz in der Warteschlange, der Text wuerde nur flackern. -->
-{#if !network.online || !network.reachable}
+{#if store.pending > 0 && (!network.online || !network.reachable)}
 	<p class="text-muted-foreground px-3 pt-3 text-center text-xs" role="status">
-		{network.online ? 'Keine Verbindung zum Server' : 'Offline'} – zuletzt geladener Stand.
 		{#if store.pending === 1}
 			1 Änderung wird gesendet, sobald wieder Netz da ist.
-		{:else if store.pending > 1}
+		{:else}
 			{store.pending} Änderungen werden gesendet, sobald wieder Netz da ist.
 		{/if}
 	</p>
@@ -330,7 +330,8 @@
 
 <svelte:window onpointerdown={closeOpen} onclickcapture={swallow} />
 
-<main class="flex-1 px-3 pt-3 pb-8">
+<main class="flex-1 px-3 pb-8">
+	<SyncStatus syncedAt={store.syncedAt} />
 	{#if loading}
 		<p class="text-muted-foreground py-12 text-center text-sm">Lade …</p>
 	{:else}

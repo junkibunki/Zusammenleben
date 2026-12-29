@@ -1,4 +1,5 @@
 <script>
+	import { onMount, untrack } from 'svelte';
 	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 	import XIcon from '@lucide/svelte/icons/x';
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
@@ -28,6 +29,8 @@
 	import * as Alert from '$lib/components/ui/alert/index.js';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 	import { enter, leave } from '$lib/motion.js';
+	import { network } from '$lib/offline.svelte.js';
+	import SyncStatus from '$lib/SyncStatus.svelte';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import * as Select from '$lib/components/ui/select/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -77,9 +80,17 @@
 	// $state: steuert nur, welche ID der naechste Versuch nimmt.
 	const settleIds = new Map();
 
-	// Laden + Realtime-Subscription; Teardown beim Verlassen der Seite.
+	// Als $derived, nicht direkt gelesen: beim Neustart nach einem Funkloch setzt
+	// syncHouseholds() die ID kurz leer und wieder gleich. Ein Effekt daran liefe
+	// neu und setzte die gewaehlte Aufteilung des Entwurfs auf "alle" zurueck.
+	const household = $derived(households.activeId);
+
+	onMount(() => (expenses.error = null));
+
+	// Laden + Realtime-Subscription; Teardown beim Verlassen der Seite. Wieder
+	// online (`network.reconnects`): neu laden und neu anmelden.
 	$effect(() => {
-		const household = households.activeId;
+		network.reconnects;
 		if (!auth.valid || !household) return;
 		return syncExpenses(household);
 	});
@@ -91,7 +102,6 @@
 	// schreibt (siehe CLAUDE.md).
 	$effect(() => {
 		attempt;
-		const household = households.activeId;
 		if (!auth.valid || !household) return;
 		let cancelled = false;
 		usersLoading = true;
@@ -115,6 +125,15 @@
 			});
 
 		return () => (cancelled = true);
+	});
+
+	// Scheiterten die Bewohner am Netz, beim Wiederverbinden nochmal versuchen.
+	function retryUsers() {
+		if (usersFailed) attempt++;
+	}
+	$effect(() => {
+		network.reconnects;
+		untrack(retryUsers);
 	});
 
 	// Nach Anzeigenamen sortiert, wie auf der Bewohner-Seite.
@@ -414,7 +433,8 @@
 	{/if}
 {/snippet}
 
-<main class="flex flex-1 flex-col gap-4 px-3 py-4">
+<main class="flex flex-1 flex-col gap-4 px-3 pb-4">
+	<SyncStatus syncedAt={expenses.syncedAt} onrefresh={retryUsers} class="-mb-4" />
 	{#if expenses.error}
 		<Alert.Root variant="destructive">
 			<Alert.Description>{expenses.error}</Alert.Description>

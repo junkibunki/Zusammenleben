@@ -78,6 +78,7 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 | [testen.md](docs/pitfalls/testen.md) | die App lokal startest oder im Browser verifizierst |
 | [deployment.md](docs/pitfalls/deployment.md) | `deploy.yml` änderst oder einem grünen Deploy glaubst |
 | [server.md](docs/pitfalls/server.md) | die Produktivumgebung langsam findest oder am Caddyfile/der STRATO-Firewall drehst |
+| [realtime.md](docs/pitfalls/realtime.md) | am Laden, Abgleich oder Wiederverbinden einer Liste arbeitest |
 | [mandanten.md](docs/pitfalls/mandanten.md) | eine Rule auf `memberships` schreibst oder eine Collection pro Haushalt anlegst |
 
 ## Struktur
@@ -124,6 +125,7 @@ damit sie nur Kontext kosten, wenn sie gebraucht werden.
 │       │   ├── swipe.js              # Action: Zeile nach links wischen -> Loeschen-Knopf / loeschen
 │       │   ├── memory.js             # Artikel-Gedaechtnis (localStorage): Kategorie, Vorschlaege
 │       │   ├── components/ui/        # shadcn-svelte, CLI-Output (nicht haendisch pflegen)
+│       │   ├── SyncStatus.svelte     # "Aktualisiert 19:41": Knopf + Ziehen zum Abgleichen
 │       │   ├── DragonSprite.svelte   # Pixelsprite als Zeichenraster + Fluegelschlag
 │       │   ├── Dragon.svelte         # Osterei-Flug quer durchs Bild (nutzt das Sprite)
 │       │   └── Nav.svelte            # Topbar + Burgermenue (Sheet)

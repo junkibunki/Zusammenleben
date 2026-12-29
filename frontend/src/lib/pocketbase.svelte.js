@@ -1,9 +1,21 @@
 import PocketBase from 'pocketbase';
-import { clearOfflineData } from './offline.svelte.js';
+import { tick } from 'svelte';
+import { clearOfflineData, comeOnline, network } from './offline.svelte.js';
 
 // Relative Basis-URL: in Produktion serviert derselbe PocketBase-Prozess
 // API und Frontend; im Dev-Modus proxied Vite /api auf 127.0.0.1:8090.
 export const pb = new PocketBase('/');
+
+// Ab- und im selben Moment wieder anmelden (Neustart der Sync-Effekte) laesst die
+// Subscription sonst taub zurueck: das SDK entfernt den Listener, sieht danach
+// dieselbe Liste von Themen wie zuletzt gesendet und haengt ihn nicht wieder an.
+// addAllSubscriptionListeners() raeumt vorher ab, doppelt kommt also nichts an.
+const subscribe = pb.realtime.subscribe.bind(pb.realtime);
+pb.realtime.subscribe = async (...args) => {
+	const unsubscribe = await subscribe(...args);
+	pb.realtime.addAllSubscriptionListeners();
+	return unsubscribe;
+};
 
 // Solange der Server nicht erreichbar ist, zaehlt auch ein abgelaufenes Token als
 // angemeldet: einloggen geht dann ohnehin nicht, und der gespeicherte Zettel soll
@@ -94,6 +106,101 @@ if (typeof window !== 'undefined') {
 		// Laeuft das Token ab, waehrend die App offen ist, bemerkt das sonst niemand.
 		auth.valid = sessionUsable();
 		refreshSession();
+	});
+}
+
+// --- Abgleich mit dem Server ---------------------------------------------------
+// Realtime allein haelt eine Liste nicht aktuell: was waehrend einer Unterbrechung
+// passiert (App im Hintergrund, Funkloch, PocketBase trennt nach 5 min Ruhe),
+// liefert der Server nicht nach. Deshalb melden die Listen hier ihr Laden an, und
+// es laeuft nach jedem Verbindungsaufbau, beim Zurueckkommen in die App und von
+// Hand (SyncStatus.svelte).
+const reloaders = new Set();
+
+/**
+ * `load` bei jedem Abgleich aufrufen; es liefert true, wenn der Stand vom Server
+ * kam. Rueckgabewert ist das Abmelden.
+ */
+export function onResync(load) {
+	reloaders.add(load);
+	if (reloaders.size === 1) {
+		// Feuert, sobald der Kanal steht und die Subscriptions beim Server sind.
+		// Scheitert der Aufbau, bleibt die Anmeldung im SDK stehen; den naechsten
+		// Versuch stossen die Listen selbst an (`network.reconnects`).
+		pb.realtime.subscribe('PB_CONNECT', () => reloadAll()).catch(() => {});
+	}
+	return () => {
+		reloaders.delete(load);
+		if (reloaders.size === 0) pb.realtime.unsubscribe('PB_CONNECT').catch(() => {});
+	};
+}
+
+async function reloadAll() {
+	const results = await Promise.all([...reloaders].map((load) => load()));
+	return results.length > 0 && results.every(Boolean);
+}
+
+/**
+ * Den Realtime-Kanal neu aufbauen. Nach dem Aufwachen haelt der Browser eine tote
+ * Verbindung oft noch fuer offen, und das SDK wartet dann ewig auf Events. Das
+ * `error` loest denselben Weg aus wie ein echter Abriss: neu verbinden mit allen
+ * Subscriptions. Nur bei stehendem Kanal -- einen *ersten* Aufbau braeche es ab.
+ *
+ * Und nicht, solange das SDK noch Subscriptions sendet: ein Abriss in dem Moment
+ * loescht den Reconnect, den er selbst gerade geplant hat, und der Kanal bleibt tot.
+ */
+async function renewRealtime() {
+	const rt = pb.realtime;
+	reviveRealtime();
+	const source = rt.eventSource;
+	if (!rt.isConnected) return;
+	if (rt.isProcessingPendingSubmits || rt.pendingSubmits.length) {
+		// Reiht sich hinter das laufende Senden ein. Haengt es, nicht ewig warten.
+		await Promise.race([
+			rt.submitSubscriptions().catch(() => {}),
+			new Promise((resolve) => setTimeout(resolve, 10000))
+		]);
+	}
+	// Inzwischen schon ein neuer Kanal? Dann ist nichts mehr zu tun.
+	if (rt.isConnected && rt.eventSource === source) source.dispatchEvent(new Event('error'));
+}
+
+/**
+ * Hat das SDK aufgegeben (kein Kanal, kein Versuch geplant), obwohl noch jemand
+ * zuhoert? Passiert auch ohne uns, wenn sein eigener 15-s-Timeout das Senden der
+ * Subscriptions abbricht.
+ */
+function reviveRealtime() {
+	const rt = pb.realtime;
+	if (rt.eventSource || rt.reconnectAttempts > 0 || !rt.hasSubscriptionListeners()) return;
+	rt.connect().catch(() => {});
+}
+
+/** Alles, was gerade angezeigt wird, neu vom Server holen. true, wenn es geklappt hat. */
+export async function resync() {
+	// Das `online`-Event geht verloren, wenn es kommt, waehrend das Handy schlaeft.
+	if (navigator.onLine && !network.online) {
+		comeOnline();
+		// Die Sync-Effekte starten dadurch neu und melden ihr Laden neu an.
+		await tick();
+	}
+	renewRealtime();
+	return reloadAll();
+}
+
+// Kuerzer weg (Benachrichtigung angesehen) hat die Verbindung ueberlebt.
+const RESYNC_AFTER_MS = 5000;
+const REVIVE_EVERY_MS = 30000;
+let hiddenAt = 0;
+
+if (typeof window !== 'undefined') {
+	window.addEventListener('online', renewRealtime);
+	setInterval(() => {
+		if (navigator.onLine && document.visibilityState === 'visible') reviveRealtime();
+	}, REVIVE_EVERY_MS);
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+		else if (Date.now() - hiddenAt >= RESYNC_AFTER_MS) resync();
 	});
 }
 
