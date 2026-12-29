@@ -253,7 +253,8 @@ Ein Prozess serviert alles: PocketBase liefert `pb_public/` inkl. SPA-Fallback a
   als `^[[200~`. Das ist der Bracketed-Paste-Marker, den das Terminal beim Einfügen
   mitschickt und den die Shell als Text übernommen hat statt als Steuerzeichen. Abstellen
   mit `bind 'set enable-bracketed-paste off'` oder die Zeile tippen statt einfügen.
-* Bewusst *nicht* enthalten: mehrere Listen, Vorlagen, Statistiken. Offline geht nur der
-  Zettel (ansehen, anlegen, abhaken, bearbeiten, löschen); alle anderen Seiten brauchen Netz.
+* Bewusst *nicht* enthalten: mehrere Listen, Vorlagen, Statistiken. Offline gehen der
+  Zettel (ansehen, anlegen, abhaken, bearbeiten, löschen) und bei den Ausgaben Ansehen und
+  Eintragen (nicht Löschen/Begleichen); alle anderen Seiten brauchen Netz.
   `quantity` existiert im Schema und wird angezeigt, hat aber noch kein Eingabefeld
   (`note` bearbeitet die Detailseite `items/[id]`).

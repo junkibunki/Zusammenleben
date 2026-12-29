@@ -28,12 +28,20 @@ export function writeCache(key, value) {
 	}
 }
 
-/** Beim Abmelden: der naechste Account am Geraet soll den Zettel nicht offline sehen. */
-export function clearOfflineData() {
+/**
+ * Beim Abmelden: der naechste Account am Geraet soll den Zettel nicht offline sehen.
+ * Wartende Ausgaben *anderer* Accounts bleiben liegen (deren Sitzung ist nur
+ * abgelaufen) -- vor dem Verlust gewarnt wurde nur `userId`.
+ */
+export function clearOfflineData(userId) {
 	try {
+		const others = Object.entries(readCache('expenses-pending') ?? {}).filter(
+			([, entry]) => entry.user !== userId
+		);
 		for (const key of Object.keys(localStorage)) {
 			if (key.startsWith(PREFIX)) localStorage.removeItem(key);
 		}
+		if (others.length) writeCache('expenses-pending', Object.fromEntries(others));
 	} catch {
 		// nichts zu loeschen
 	}
@@ -46,6 +54,12 @@ export function clearOfflineData() {
  */
 export function isNetworkError(err) {
 	return err?.status === 0 && !err?.isAbort;
+}
+
+/** Abbruch (eigener Timeout), Netz weg, 5xx, 429: spaeter nochmal versuchen. */
+export function isTransient(err) {
+	const status = err?.status ?? 0;
+	return isNetworkError(err) || Boolean(err?.isAbort) || status >= 500 || status === 429;
 }
 
 // Ohne Netz haengt ein fetch bei "einem Balken" minutenlang -- und nach dem

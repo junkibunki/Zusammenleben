@@ -226,7 +226,7 @@ export async function logout() {
 		// Abmelden darf daran nicht scheitern.
 	}
 	// Offline-Stand und noch nicht gesendete Haken gehoeren diesem Account.
-	clearOfflineData();
+	clearOfflineData(pb.authStore.record?.id);
 	session.loggedOut = true;
 	pb.authStore.clear();
 }

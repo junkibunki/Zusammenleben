@@ -5,6 +5,7 @@ import {
 	readCache,
 	writeCache,
 	isNetworkError,
+	isTransient as transient,
 	network,
 	reportNetworkOk,
 	reportNetworkTrouble,
@@ -280,12 +281,6 @@ let retryDelay = 5000;
 // Ohne Netz haengt ein fetch bei "einem Balken" minutenlang; danach gilt der
 // Request als gescheitert und wird spaeter wiederholt.
 const SEND_TIMEOUT_MS = 15000;
-
-/** Abbruch (eigener Timeout), Netz weg, 5xx, 429: spaeter nochmal. */
-function transient(err) {
-	const status = err?.status ?? 0;
-	return isNetworkError(err) || err?.isAbort || status >= 500 || status === 429;
-}
 
 /** Nochmal versuchen, solange die App offen ist -- mit wachsendem Abstand bis 1 min. */
 function scheduleRetry() {

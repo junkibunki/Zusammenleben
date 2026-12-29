@@ -7,7 +7,7 @@
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import { auth, avatarUrl } from '$lib/pocketbase.svelte.js';
-	import { households, listMembers } from '$lib/households.svelte.js';
+	import { households, listMembers, cachedMembers } from '$lib/households.svelte.js';
 	import { userLabel, formatWhen } from '$lib/items.svelte.js';
 	import {
 		expenses,
@@ -41,6 +41,10 @@
 	import { Label } from '$lib/components/ui/label/index.js';
 
 	let users = $state([]);
+	// Auch die ehemaligen: im Offline-Stand der Ausgaben stehen nur IDs.
+	let everyone = $state([]);
+	let usersFor = ''; // Haushalt, zu dem `users` gehoert; kein $state, nur Steuerung
+	let usersStale = false; // stehen da nur die vom Geraet?
 	// Wer hier mal Mitglied war und es nicht mehr ist -- nur denen gegenueber
 	// darf man selbst eintragen, dass sie ihre Schuld beglichen haben.
 	let formerIds = $state([]);
@@ -104,32 +108,56 @@
 		attempt;
 		if (!auth.valid || !household) return;
 		let cancelled = false;
-		usersLoading = true;
 		usersFailed = false;
+		// Erst die vom Geraet: ohne Netz soll das Formular trotzdem gehen, und bei
+		// schlechtem nicht auf den Timeout warten.
+		untrack(() => {
+			if (usersFor !== household) {
+				usersFor = household;
+				users = [];
+				picked = [];
+				payer = '';
+				showMembers(cachedMembers(household));
+			}
+			usersLoading = users.length === 0;
+		});
+		usersStale = false;
 
 		listMembers(household)
 			.then((all) => {
+				// Leer kommt nur mit abgelaufenem Token; dann gilt der alte Stand.
 				if (cancelled) return;
-				const records = all.filter((u) => u.membership.active);
-				users = records;
-				formerIds = all.filter((u) => !u.membership.active).map((u) => u.id);
-				// Vorauswahl: alle. Nur beim Laden -- ein spaeteres Abwaehlen soll
-				// nicht wieder zurueckspringen.
-				picked = records.map((u) => u.id);
-				usersLoading = false;
+				if (all.length) showMembers(all);
+				else usersStale = true;
 			})
 			.catch(() => {
 				if (cancelled) return;
-				usersFailed = true;
-				usersLoading = false;
+				usersFailed = users.length === 0;
+				usersStale = true;
+			})
+			.finally(() => {
+				if (!cancelled) usersLoading = false;
 			});
 
 		return () => (cancelled = true);
 	});
 
+	function showMembers(all) {
+		const records = all.filter((u) => u.membership.active);
+		const ids = records.map((u) => u.id);
+		// Vorauswahl: alle. Eine von Hand geaenderte Auswahl bleibt; nur wer nicht
+		// mehr dabei ist, faellt heraus.
+		const untouched = picked.length === users.length;
+		picked = untouched ? ids : picked.filter((id) => ids.includes(id));
+		if (payer && !ids.includes(payer)) payer = '';
+		users = records;
+		everyone = all;
+		formerIds = all.filter((u) => !u.membership.active).map((u) => u.id);
+	}
+
 	// Scheiterten die Bewohner am Netz, beim Wiederverbinden nochmal versuchen.
 	function retryUsers() {
-		if (usersFailed) attempt++;
+		if (usersFailed || usersStale) attempt++;
 	}
 	$effect(() => {
 		network.reconnects;
@@ -151,11 +179,16 @@
 	const people = $derived.by(() => {
 		const map = new Map();
 		for (const u of users) map.set(u.id, u);
+		const names = new Map(everyone.map((u) => [u.id, u]));
 		for (const e of expenses.items) {
 			// `created_by` gehoert dazu: `metaFor` zeigt den Namen an, wenn der
 			// Eintragende nicht der Zahler war.
 			const involved = [e.expand?.paid_by, e.expand?.created_by, ...(e.expand?.shared_with ?? [])];
 			for (const u of involved) if (u && !map.has(u.id)) map.set(u.id, u);
+			// Ohne expand (Offline-Stand, wartender Eintrag): die IDs nachschlagen.
+			for (const id of [e.paid_by, e.created_by, ...(e.shared_with ?? [])]) {
+				if (!map.has(id) && names.has(id)) map.set(id, names.get(id));
+			}
 		}
 		return map;
 	});
@@ -268,6 +301,10 @@
 		}
 	}
 
+	// Wartende Eintraege dieses Haushalts; abgelehnte brauchen eine Reaktion.
+	const unsentCount = $derived(expenses.items.filter((e) => e.unsent && !e.sendError).length);
+	const rejected = $derived(expenses.items.filter((e) => e.unsent && e.sendError));
+
 	function askDelete(expense) {
 		pending = expense;
 		confirmOpen = true;
@@ -284,7 +321,9 @@
 
 	// Ein Durchlauf fuer beide Anzeigen -- sie koennen sich damit nicht
 	// widersprechen (und die Rechnung laeuft nicht zweimal).
-	const settlement = $derived(computeSettlement(expenses.items));
+	// Vom Server Abgelehntes zaehlt nicht mit: das kennt sonst niemand, und eine
+	// Schuld daraus liesse sich hier trotzdem begleichen.
+	const settlement = $derived(computeSettlement(expenses.items.filter((e) => !e.sendError)));
 
 	// Alle Bewohner erscheinen, auch mit Saldo 0 -- "ausgeglichen" ist eine
 	// Aussage, eine fehlende Zeile waere keine. Groesstes Guthaben zuerst.
@@ -435,6 +474,21 @@
 
 <main class="flex flex-1 flex-col gap-4 px-3 pb-4">
 	<SyncStatus syncedAt={expenses.syncedAt} onrefresh={retryUsers} class="-mb-4" />
+	{#if unsentCount > 0 && (!network.online || !network.reachable)}
+		<p class="text-muted-foreground text-center text-xs" role="status">
+			{unsentCount === 1
+				? '1 Ausgabe ist auf diesem Gerät gespeichert und wird gesendet, sobald wieder Netz da ist.'
+				: `${unsentCount} Ausgaben sind auf diesem Gerät gespeichert und werden gesendet, sobald wieder Netz da ist.`}
+		</p>
+	{/if}
+	{#if rejected.length > 0}
+		<Alert.Root variant="destructive">
+			<Alert.Description>
+				Nicht gespeichert: {rejected.map((e) => `„${e.title}“ (${e.sendError})`).join(', ')}.
+				Bitte unten löschen und neu eintragen.
+			</Alert.Description>
+		</Alert.Root>
+	{/if}
 	{#if expenses.error}
 		<Alert.Root variant="destructive">
 			<Alert.Description>{expenses.error}</Alert.Description>
@@ -805,6 +859,13 @@
 							<span class="text-muted-foreground block truncate text-xs">
 								{metaFor(expense)}
 							</span>
+							{#if expense.unsent}
+								<span class={['block text-xs', expense.sendError ? 'text-destructive' : 'text-primary']}>
+									{expense.sendError
+										? `Nicht gespeichert: ${expense.sendError}`
+										: 'Noch nicht gesendet'}
+								</span>
+							{/if}
 							<!-- Die Anteile nur zeigen, wenn sie auch zaehlen: `countsIn` ist
 							     dieselbe Bedingung, an der die Auswertung eine Ausgabe
 							     ueberspringt (fehlender Zahler nach einer Account-Loeschung).

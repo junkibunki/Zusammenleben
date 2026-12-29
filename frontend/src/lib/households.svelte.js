@@ -4,7 +4,9 @@ import {
 	writeCache,
 	isNetworkError,
 	reportNetworkOk,
-	reportNetworkTrouble
+	reportNetworkTrouble,
+	timeoutSignal,
+	LOAD_TIMEOUT_MS
 } from './offline.svelte.js';
 
 // Haushalte des angemeldeten Nutzers (Migration 1789304400). Welche es gibt und
@@ -276,12 +278,29 @@ export async function removeGuest(householdId, userId) {
 export async function listMembers(householdId) {
 	const rows = await pb.collection('memberships').getFullList({
 		filter: pb.filter('household = {:h}', { h: householdId }),
-		expand: 'user'
+		expand: 'user',
+		requestKey: null,
+		signal: timeoutSignal(LOAD_TIMEOUT_MS)
 	});
-	return rows
+	const members = rows
 		.filter((m) => m.expand?.user)
 		.map((m) => ({
 			...m.expand.user,
 			membership: { role: m.role, until: m.until, active: isActiveMembership(m) }
 		}));
+	// Als Gast (abgelaufenes Token) kommt eine leere Liste -- die nicht merken.
+	if (members.length) writeCache(membersKey(householdId), members);
+	return members;
+}
+
+const membersKey = (householdId) => `members.${householdId}`;
+
+/** Die zuletzt geladenen Mitglieder vom Geraet, wie `listMembers()`; [] wenn keine da sind. */
+export function cachedMembers(householdId) {
+	const cached = readCache(membersKey(householdId));
+	if (!Array.isArray(cached)) return [];
+	return cached.map((u) => ({
+		...u,
+		membership: { ...u.membership, active: isActiveMembership(u.membership) }
+	}));
 }

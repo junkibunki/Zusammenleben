@@ -1,7 +1,11 @@
 import { pb, onResync } from './pocketbase.svelte.js';
 import { households } from './households.svelte.js';
 import {
-	isNetworkError,
+	readCache,
+	writeCache,
+	network,
+	isTransient,
+	OFFLINE_MESSAGE,
 	reportNetworkOk,
 	reportNetworkTrouble,
 	timeoutSignal,
@@ -37,7 +41,11 @@ export const expenses = $state({
 	loading: true,
 	error: null,
 	// Wann die Liste zuletzt komplett vom Server kam (ISO), leer = nie.
-	syncedAt: ''
+	syncedAt: '',
+	// Kam die Liste seit dem Oeffnen vom Server (sonst: Offline-Stand)?
+	fresh: false,
+	// Eigene Eintraege (auch anderer Haushalte), die noch nicht beim Server sind.
+	pending: 0
 });
 
 // Bewusst *kein* $state: syncExpenses() laeuft in einem $effect, und ein
@@ -55,6 +63,256 @@ let changes = 0;
 // Hier geloescht, beim Server vielleicht noch nicht: nicht wieder einblenden.
 const deleting = new Set();
 
+// --- Offline-Stand und Warteschlange ------------------------------------------
+// Ohne Netz geht das *Eintragen*. Loeschen und Begleichen brauchen den Server:
+// beide haengen am aktuellen Stand, und ein Ausgleich auf veraltete Salden zahlte
+// womoeglich eine Schuld, die laengst beglichen ist.
+
+const itemsKey = (householdId) => `expenses.${householdId}`;
+const syncedKey = (householdId) => `expenses-synced.${householdId}`;
+
+// Ohne expand (die Namen kommen aus den Bewohnern): der localStorage ist klein und
+// gehoert auch dem Zettel.
+const CACHED_FIELDS = [
+	'id',
+	'title',
+	'amount_cents',
+	'paid_by',
+	'shared_with',
+	'created_by',
+	'household',
+	'created'
+];
+
+/** Liste fuer offline merken. Nie synchron aus einem $effect: liest `expenses.items`. */
+function persist() {
+	if (!loadedFor || !pb.authStore.record) return;
+	const rows = $state
+		.snapshot(expenses.items)
+		.filter((r) => !r.unsent && r.household === loadedFor)
+		.map(toCached);
+	writeCache(itemsKey(loadedFor), rows);
+}
+
+const toCached = (r) => Object.fromEntries(CACHED_FIELDS.map((key) => [key, r[key]]));
+
+/**
+ * Gerade Gesendetes in den Offline-Stand *seines* Haushalts, auch wenn der nicht
+ * geladen ist (gesendet wird app-weit). Sonst fehlte es beim naechsten Oeffnen ohne
+ * Netz, und jemand truege es ein zweites Mal ein.
+ */
+function cacheSent(record) {
+	const cached = readCache(itemsKey(record.household));
+	if (!Array.isArray(cached) || cached.some((r) => r.id === record.id)) return;
+	writeCache(itemsKey(record.household), [toCached(record), ...cached]);
+}
+
+// Expense-ID -> { user, data, createdAt, tried, error, del }
+//   data    der Record, wie er angelegt wird (samt household und created_by)
+//   tried   schon einmal gesendet: er kann beim Server stehen, auch ohne Antwort
+//   error   vom Server abgelehnt; bleibt liegen, bis man ihn loescht
+//   del     inzwischen geloescht, aber `tried` -- also auch beim Server loeschen
+const PENDING_KEY = 'expenses-pending';
+
+const readPending = () => readCache(PENDING_KEY) ?? {};
+
+/** Eigene Eintraege, die noch nicht beim Server sind -- frisch gelesen. */
+export function pendingExpenses() {
+	const me = pb.authStore.record?.id;
+	return Object.values(readPending()).filter((entry) => entry.user === me).length;
+}
+
+/** false, wenn sich nichts speichern laesst. */
+function writePending(pending) {
+	const ok = writeCache(PENDING_KEY, pending);
+	expenses.pending = pendingExpenses();
+	return ok;
+}
+
+function updatePending(id, change) {
+	const pending = readPending();
+	if (!pending[id]) return;
+	Object.assign(pending[id], change);
+	writePending(pending);
+}
+
+function dropPending(id) {
+	const pending = readPending();
+	if (!pending[id]) return;
+	delete pending[id];
+	writePending(pending);
+}
+
+/** Ein wartender Eintrag als Zeile der Liste. */
+function localRecord(id, entry) {
+	return { id, ...entry.data, created: entry.createdAt, unsent: true, sendError: entry.error ?? '' };
+}
+
+/** Records vom Server (oder aus dem Offline-Stand) plus die eigenen, die noch warten. */
+function withPending(records, householdId) {
+	const pending = readPending();
+	const me = pb.authStore.record?.id;
+	const mine = Object.entries(pending).filter(
+		([, entry]) => entry.user === me && entry.data.household === householdId
+	);
+	const known = new Set(records.map((r) => r.id));
+	const waiting = mine
+		.filter(([id, entry]) => !entry.del && !known.has(id))
+		.map(([id, entry]) => localRecord(id, entry))
+		.sort((a, b) => b.created.localeCompare(a.created));
+	const hidden = new Set(mine.filter(([, entry]) => entry.del).map(([id]) => id));
+	return [...waiting, ...records.filter((r) => !hidden.has(r.id))];
+}
+
+/** Zeile ersetzen oder oben einfuegen -- nur, wenn sie zur angezeigten Liste gehoert. */
+function putRow(record) {
+	// Nach einem Wechsel des Haushalts gehoert sie nicht in dessen Liste und Salden.
+	if (record.household !== households.activeId) return;
+	const idx = expenses.items.findIndex((x) => x.id === record.id);
+	if (idx > -1) expenses.items[idx] = record;
+	else expenses.items.unshift(record);
+}
+
+const SEND_TIMEOUT_MS = 15000;
+
+/**
+ * Beim Server anlegen. Ging frueher nur die *Antwort* verloren, liegt der Eintrag
+ * schon dort und der zweite Versuch scheitert an der eindeutigen ID -- das ist
+ * kein Fehlschlag, dann wird der vorhandene geholt.
+ */
+async function sendExpense(id, data) {
+	const options = () => ({
+		expand: EXPAND,
+		requestKey: null,
+		signal: timeoutSignal(SEND_TIMEOUT_MS)
+	});
+	try {
+		return await pb.collection(COLLECTION).create({ id, ...data }, options());
+	} catch (err) {
+		if (!isDuplicateId(err)) throw err;
+		return await pb.collection(COLLECTION).getOne(id, options());
+	}
+}
+
+/** In die Warteschlange, sofort sichtbar; wirft, wenn das Geraet nichts speichern kann. */
+function enqueue(id, data, tried) {
+	const pending = readPending();
+	pending[id] = {
+		user: pb.authStore.record.id,
+		data,
+		createdAt: new Date().toISOString().replace('T', ' '),
+		tried
+	};
+	if (!writePending(pending)) {
+		throw userError('Keine Verbindung, und auf diesem Gerät lässt sich nichts zwischenspeichern.');
+	}
+	const record = localRecord(id, pending[id]);
+	putRow(record);
+	changes++;
+	return record;
+}
+
+let running = null;
+let retryTimer = null;
+let retryDelay = 5000;
+
+/** Wartende Eintraege senden. Laeuft es schon, kommt dasselbe Promise zurueck. */
+export function flushExpenses() {
+	running ??= flushOnce().finally(() => (running = null));
+	return running;
+}
+
+function scheduleRetry() {
+	clearTimeout(retryTimer);
+	// Offline meldet sich das `online`-Event von selbst.
+	if (!navigator.onLine) return;
+	retryTimer = setTimeout(flushExpenses, retryDelay);
+	retryDelay = Math.min(retryDelay * 2, 60000);
+}
+
+async function flushOnce() {
+	const me = pb.authStore.record?.id;
+	// Jede ID hoechstens einmal je Durchlauf, auch wenn sie abgelehnt liegen bleibt.
+	const done = new Set();
+	while (me && pb.authStore.record?.id === me && pb.authStore.isValid && navigator.onLine) {
+		// Jedes Mal neu lesen: waehrend des Sendens kann etwas dazukommen.
+		const next = Object.entries(readPending()).find(
+			([id, entry]) => entry.user === me && !done.has(id)
+		);
+		if (!next) break;
+		const [id, entry] = next;
+		try {
+			if (entry.del) {
+				await deleteOnServer(id);
+				reportNetworkOk();
+				changes++;
+				dropPending(id);
+				continue;
+			}
+			updatePending(id, { tried: true });
+			const record = await sendExpense(id, entry.data);
+			reportNetworkOk();
+			changes++;
+			const now = readPending()[id];
+			// Waehrend des Sendens geloescht: die naechste Runde loescht ihn beim Server.
+			if (now?.del) continue;
+			// Weg ist er nur, wenn ihn jemand anders geloescht oder man sich abgemeldet hat.
+			if (now) {
+				cacheSent(record);
+				dropPending(id);
+				putRow(record);
+				persist();
+			}
+			done.add(id);
+		} catch (err) {
+			if (isTransient(err)) {
+				reportNetworkTrouble();
+				scheduleRetry();
+				return;
+			}
+			// Token abgelaufen: nach dem neuen Login geht es weiter.
+			if (err?.status === 401) return;
+			done.add(id);
+			// Abgelehnt. Nie still verwerfen: es geht um Geld, das jemand ausgelegt hat.
+			const error = rejection(err);
+			updatePending(id, { error });
+			const row = expenses.items.find((x) => x.id === id && x.unsent);
+			if (row) row.sendError = error;
+		}
+	}
+	clearTimeout(retryTimer);
+	retryDelay = 5000;
+}
+
+function rejection(err) {
+	const data = err?.response?.data;
+	const outsider = [data?.paid_by?.code, data?.shared_with?.code].includes('expense_not_member');
+	return outsider ? 'jemand davon gehört nicht mehr zum Haushalt' : 'vom Server abgelehnt';
+}
+
+/** Loeschen beim Server; schon weg (404) ist auch weg. */
+async function deleteOnServer(id) {
+	try {
+		await pb
+			.collection(COLLECTION)
+			.delete(id, { requestKey: null, signal: timeoutSignal(SEND_TIMEOUT_MS) });
+	} catch (err) {
+		if (err?.status !== 404) throw err;
+	}
+}
+
+// App-weit, nicht nur auf der Ausgaben-Seite (Nav.svelte importiert dieses Modul).
+if (typeof window !== 'undefined') {
+	window.addEventListener('online', () => flushExpenses());
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'visible') flushExpenses();
+	});
+	expenses.pending = pendingExpenses();
+	setTimeout(flushExpenses, 0);
+}
+
+// --- Laden und Realtime --------------------------------------------------------
+
 /**
  * Laedt die Ausgaben (neuste zuerst) und haengt die Realtime-Subscription an.
  * Aufruf aus einem $effect heraus; der Rueckgabewert ist das Teardown.
@@ -67,10 +325,14 @@ export function syncExpenses(householdId) {
 	// Eine Meldung bleibt beim Neustart (`network.reconnects`) stehen: sie kann
 	// sagen, dass ein Betrag nicht gespeichert ist.
 	if (loadedFor !== householdId) {
-		expenses.items = [];
-		expenses.syncedAt = '';
+		const cached = readCache(itemsKey(householdId));
+		loadedFor = Array.isArray(cached) ? householdId : '';
+		expenses.items = withPending(loadedFor ? cached : [], householdId);
+		expenses.syncedAt = (loadedFor && readCache(syncedKey(householdId))) || '';
+		expenses.fresh = false;
 		expenses.error = null;
 	}
+	expenses.pending = pendingExpenses();
 	expenses.loading = loadedFor !== householdId;
 
 	// Abgelaufenes Token, offline weiter angemeldet (pocketbase.svelte.js): nichts
@@ -106,17 +368,27 @@ export function syncExpenses(householdId) {
 				if (before !== changes) return load();
 				applied = run;
 				reportNetworkOk();
-				expenses.items = records.filter((r) => !deleting.has(r.id));
+				// Kam ein Senden doch an, dessen Antwort fehlte, ist der Eintrag erledigt.
+				const queue = readPending();
+				for (const r of records) if (queue[r.id] && !queue[r.id].del) dropPending(r.id);
+				expenses.items = withPending(
+					records.filter((r) => !deleting.has(r.id)),
+					householdId
+				);
 				expenses.loading = false;
+				expenses.fresh = true;
 				expenses.syncedAt = new Date().toISOString();
 				if (expenses.error === LOAD_ERROR) expenses.error = null;
 				loadedFor = householdId;
+				persist();
+				writeCache(syncedKey(householdId), expenses.syncedAt);
+				flushExpenses();
 				return true;
 			})
 			.catch((err) => {
 				if (cancelled) return false;
 				if (run < applied) return true;
-				const offline = isNetworkError(err) || err?.isAbort;
+				const offline = isTransient(err);
 				if (offline) reportNetworkTrouble();
 				// Offline mit geladener Liste: die steht noch da, SyncStatus zeigt ihr Alter.
 				// Sonst eigener Text: PocketBase antwortet englisch und ohne Bezug zur Seite.
@@ -127,7 +399,10 @@ export function syncExpenses(householdId) {
 	};
 
 	load();
-	const offResync = onResync(load);
+	const offResync = onResync(() => {
+		flushExpenses();
+		return load();
+	});
 
 	// Das expand gehoert als drittes Argument dazu, sonst fehlen die Namen
 	// genau bei den Eintraegen, die ueber Realtime hereinkommen.
@@ -138,6 +413,10 @@ export function syncExpenses(householdId) {
 			changes++;
 			const items = expenses.items;
 			const idx = items.findIndex((x) => x.id === e.record.id);
+			// Hier schon geloescht, nur beim Server noch nicht.
+			if (e.action !== 'delete' && readPending()[e.record.id]?.del) return;
+			// Beim Server angekommen und dort geloescht: nicht noch einmal anlegen.
+			if (e.action === 'delete') dropPending(e.record.id);
 
 			if (e.action === 'create') {
 				// idx > -1 heisst: lokal schon optimistisch eingefuegt.
@@ -149,6 +428,7 @@ export function syncExpenses(householdId) {
 			} else if (e.action === 'delete') {
 				if (idx > -1) items.splice(idx, 1);
 			}
+			persist();
 		},
 		{ expand: EXPAND, filter }
 	)
@@ -220,13 +500,16 @@ function matches(record, { title, amountCents, paidBy, members }) {
  * Neue Ausgabe eintragen. `sharedWith` ist die Auswahl der Bewohner, auf die
  * geteilt wird -- der Server rechnet sie nie nach.
  *
+ * Ohne Netz wartet sie auf dem Geraet (`record.unsent`) und geht spaeter raus; mit
+ * `queue: false` scheitert sie stattdessen.
+ *
  * Wirft bei einem Fehler weiter; die Seite behaelt dann ihren Entwurf.
  *
  * @returns {Promise<{record: object, mismatch: boolean}>} `mismatch` heisst:
  * die Ausgabe lag unter dieser ID schon auf dem Server, und zwar mit *anderen*
  * Werten als gerade abgeschickt -- das Abgeschickte ist also nicht gespeichert.
  */
-export async function addExpense({ id, title, amountCents, paidBy, sharedWith }) {
+export async function addExpense({ id, title, amountCents, paidBy, sharedWith, queue = true }) {
 	const trimmed = (title ?? '').trim();
 	if (!trimmed) throw userError('Die Bezeichnung fehlt.');
 	// 0 ist hier kein fehlender Betrag, sondern ein sinnloser -- er verschiebt
@@ -244,48 +527,44 @@ export async function addExpense({ id, title, amountCents, paidBy, sharedWith })
 
 	const sent = { title: trimmed, amountCents, paidBy, members };
 	const recordId = id || newExpenseId();
-	let record;
-	let mismatch = false;
+	const data = {
+		title: trimmed,
+		amount_cents: amountCents,
+		paid_by: paidBy,
+		shared_with: members,
+		created_by: pb.authStore.record?.id ?? '',
+		household: households.activeId
+	};
 
-	try {
-		record = await pb.collection(COLLECTION).create(
-			{
-				id: recordId,
-				title: trimmed,
-				amount_cents: amountCents,
-				paid_by: paidBy,
-				shared_with: members,
-				created_by: pb.authStore.record?.id ?? '',
-				household: households.activeId
-			},
-			{ expand: EXPAND }
-		);
-	} catch (err) {
-		// Ging nur die *Antwort* verloren, liegt der Eintrag schon auf dem Server
-		// und der zweite Versuch scheitert an der eindeutigen ID. Das ist kein
-		// Fehlschlag -- sonst haengt das Formular in einer Meldung fest, waehrend
-		// der Eintrag via Realtime laengst in der Liste steht.
-		if (!isDuplicateId(err)) throw err;
-		record = await pb.collection(COLLECTION).getOne(recordId, { expand: EXPAND });
-
-		// Aber nur, wenn dort auch dasselbe steht. Wer die Fehlermeldung als
-		// Einladung liest, den Betrag zu korrigieren und nochmal zu senden, bekaeme
-		// sonst "gespeichert" gemeldet, waehrend der alte Betrag stehen bleibt --
-		// bei Geld die unangenehmste Sorte falsch. Kein `throw`: der Record ist
-		// echt und gehoert in die Liste; die Seite sagt dazu, was nicht ankam.
-		mismatch = !matches(record, sent);
+	// Bekannt ohne Netz (oder mit abgelaufenem Token): nicht erst 15 s auf den
+	// Timeout warten. Kommt der Server doch durch, geht es gleich raus.
+	if (queue && (!navigator.onLine || !network.reachable || !pb.authStore.isValid)) {
+		const record = enqueue(recordId, data, false);
+		flushExpenses();
+		return { record, mismatch: false };
 	}
+
+	let record;
+	try {
+		record = await sendExpense(recordId, data);
+	} catch (err) {
+		if (!queue || !isTransient(err)) throw err;
+		reportNetworkTrouble();
+		record = enqueue(recordId, data, true);
+		scheduleRetry();
+		return { record, mismatch: false };
+	}
+	// Lag er schon mit *anderen* Werten dort (nach einer Fehlermeldung den Betrag
+	// korrigiert und nochmal gesendet), darf das nicht als gespeichert durchgehen.
+	// Kein `throw`: der Record ist echt und gehoert in die Liste; die Seite sagt
+	// dazu, was nicht ankam.
+	const mismatch = !matches(record, sent);
 
 	// Der Server schickt denselben Record gleich noch einmal ueber die
-	// Subscription -- ohne diesen Check stuende er doppelt in der Liste.
+	// Subscription -- putRow() ersetzt ihn dann, statt ihn doppelt einzufuegen.
 	changes++;
-	// Nach einem Wechsel des Haushalts gehoert er nicht in dessen Liste und Salden.
-	if (
-		record.household === households.activeId &&
-		!expenses.items.some((x) => x.id === record.id)
-	) {
-		expenses.items.unshift(record);
-	}
+	putRow(record);
+	persist();
 
 	return { record, mismatch };
 }
@@ -311,13 +590,22 @@ export async function addExpense({ id, title, amountCents, paidBy, sharedWith })
  */
 export async function settleDebt({ id, from, to, cents, toName, otherName }) {
 	if (!from || !to || from === to) throw userError('Diese Schuld lässt sich nicht begleichen.');
+	if (!navigator.onLine) throw userError(OFFLINE_MESSAGE);
+	if (!expenses.fresh) {
+		throw userError('Die Ausgaben sind noch nicht aktuell — bitte erst aktualisieren.');
+	}
+	// Die angezeigte Schuld enthaelt sie schon, der Server kann sie noch ablehnen.
+	if (expenses.items.some((e) => e.unsent && !e.sendError)) {
+		throw userError('Es warten noch Ausgaben aufs Senden — bitte erst aktualisieren.');
+	}
 	try {
 		return await addExpense({
 			id,
 			title: `Ausgleich an ${toName || 'Jemand'}`.slice(0, TITLE_MAX),
 			amountCents: Math.min(cents, AMOUNT_MAX_CENTS),
 			paidBy: from,
-			sharedWith: [to]
+			sharedWith: [to],
+			queue: false
 		});
 	} catch (err) {
 		// Der Hook (expenses.pb.js) laesst ehemalige Mitglieder nur bis zur
@@ -343,6 +631,18 @@ export async function settleDebt({ id, from, to, cents, toName, otherName }) {
 export async function deleteExpense(expense) {
 	const idx = expenses.items.findIndex((x) => x.id === expense.id);
 	if (idx === -1) return;
+
+	const entry = readPending()[expense.id];
+	if (entry) {
+		// Wartet noch. Nie gesendet: einfach vergessen. Sonst kann er beim Server
+		// stehen und muss auch dort weg.
+		if (entry.tried) updatePending(expense.id, { del: true });
+		else dropPending(expense.id);
+		expenses.items.splice(idx, 1);
+		changes++;
+		flushExpenses();
+		return;
+	}
 
 	const [removed] = expenses.items.splice(idx, 1);
 	deleting.add(expense.id);
@@ -379,6 +679,7 @@ export async function deleteExpense(expense) {
 	} finally {
 		deleting.delete(expense.id);
 		changes++;
+		persist();
 	}
 }
 

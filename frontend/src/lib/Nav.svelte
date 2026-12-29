@@ -9,6 +9,7 @@
 	import { households, activeHousehold } from '$lib/households.svelte.js';
 	import { navLinks, allLinks } from '$lib/nav-links.svelte.js';
 	import { flushPending, pendingCount } from '$lib/items.svelte.js';
+	import { flushExpenses, pendingExpenses } from '$lib/expenses.svelte.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
@@ -20,16 +21,16 @@
 
 	let open = $state(false);
 
-	// Offline gemachte Aenderungen am Zettel gehen beim Abmelden verloren (logout() loescht den
+	// Offline gemachte Aenderungen (Zettel, Ausgaben) gehen beim Abmelden verloren (logout() loescht den
 	// Offline-Stand). Erst senden; was dann noch fehlt, bestaetigen lassen.
 	async function signOut() {
-		if (pendingCount() > 0) {
-			await flushPending();
-			const left = pendingCount();
+		if (pendingCount() + pendingExpenses() > 0) {
+			await Promise.all([flushPending(), flushExpenses()]);
+			const left = pendingCount() + pendingExpenses();
 			if (
 				left > 0 &&
 				!confirm(
-					`${left === 1 ? '1 Änderung am Zettel ist noch nicht gesendet und geht' : `${left} Änderungen am Zettel sind noch nicht gesendet und gehen`} beim Abmelden verloren. Trotzdem abmelden?`
+					`${left === 1 ? '1 Änderung (Zettel oder Ausgaben) ist noch nicht gesendet und geht' : `${left} Änderungen (Zettel oder Ausgaben) sind noch nicht gesendet und gehen`} beim Abmelden verloren. Trotzdem abmelden?`
 				)
 			) {
 				return;
